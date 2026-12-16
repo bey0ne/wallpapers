@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Trou Noir</string>
+    <string name="wp_desc">Un trou noir animé en temps réel : lentille gravitationnelle, disque de plasma, 13 modèles à personnaliser.</string>
+    <string name="preview">Aperçu du fond d\'écran</string>
+
+    <string name="tab_models">Modèles</string>
+    <string name="tab_framing">Cadrage</string>
+    <string name="tab_disk">Disque</string>
+    <string name="tab_light">Lumière</string>
+    <string name="tab_sky">Ciel</string>
+    <string name="tab_colors">Couleurs</string>
+    <string name="tab_options">Options</string>
+
+    <string name="apply">Appliquer</string>
+    <string name="applied">Appliqué</string>
+    <string name="applied_toast">Ce fond d\'écran est déjà en place : chaque réglage s\'y applique tout de suite.</string>
+    <string name="apply_failed">Ce téléphone n\'ouvre pas les fonds d\'écran animés depuis une app. Passez par Paramètres, Fond d\'écran, Fonds d\'écran animés, puis choisissez Trou Noir.</string>
+    <string name="hide_settings">Voir en plein écran</string>
+    <string name="show_settings">Afficher les réglages</string>
+    <string name="undo">Annuler le dernier changement</string>
+    <string name="reset">Revenir au modèle d\'origine</string>
+    <string name="surprise">Tirer un trou noir au hasard</string>
+    <string name="nothing_to_undo">Rien à annuler</string>
+    <string name="reset_done">Modèle d\'origine rétabli</string>
+
+    <string name="first_hint">Glissez pour le déplacer, pincez pour l\'agrandir, touchez pour le voir en plein écran.</string>
+    <string name="gesture_hint">Sur l\'aperçu : un doigt déplace le trou noir. Deux doigts changent sa taille en les écartant, le font pivoter en tournant, et l\'inclinent en glissant vers le haut ou le bas.</string>
+    <string name="slider_hint">Touchez deux fois un curseur pour retrouver la valeur du modèle, marquée d\'un petit trait.</string>
+
+    <string name="modified">Version modifiée</string>
+    <string name="random_name">Surprise</string>
+    <string name="random_tag">Tiré au hasard</string>
+    <string name="creation_tag">Ma création</string>
+    <string name="my_creations">Mes créations</string>
+    <string name="save_creation">Enregistrer</string>
+    <string name="creation_hint">Appuyez longuement sur une création pour la renommer ou la supprimer.</string>
+    <string name="keep_framing">Garder mon cadrage quand je change de modèle</string>
+    <string name="save_title">Enregistrer cette création</string>
+    <string name="save_default">Ma création %1$d</string>
+    <string name="save_ok">Enregistrer</string>
+    <string name="cancel">Annuler</string>
+    <string name="saved">Création enregistrée</string>
+    <string name="rename">Renommer</string>
+    <string name="delete">Supprimer</string>
+    <string name="deleted">Création supprimée</string>
+    <string name="delete_ask">Supprimer « %1$s » ?</string>
+
+    <string name="p_size">Taille</string>
+    <string name="p_pos_x">Position horizontale</string>
+    <string name="p_pos_y">Position verticale</string>
+    <string name="p_tilt">Inclinaison</string>
+    <string name="p_roll">Rotation de l\'image</string>
+    <string name="p_azimuth">Angle d\'orbite</string>
+    <string name="p_drift">Vitesse d\'orbite</string>
+    <string name="p_outer">Largeur du disque</string>
+    <string name="p_inner">Bord intérieur</string>
+    <string name="p_thick">Épaisseur</string>
+    <string name="p_speed">Vitesse de rotation</string>
+    <string name="p_turb">Turbulence</string>
+    <string name="p_dust">Poussière sombre</string>
+    <string name="p_sparks">Étincelles</string>
+    <string name="p_doppler">Effet Doppler</string>
+    <string name="p_disk">Luminosité du disque</string>
+    <string name="p_exposure">Exposition</string>
+    <string name="p_glow">Halo</string>
+    <string name="p_glow_size">Étendue du halo</string>
+    <string name="p_heat">Chaleur du cœur</string>
+    <string name="p_ring">Anneau de photons</string>
+    <string name="p_lens">Lentille gravitationnelle</string>
+    <string name="p_jets">Jets</string>
+    <string name="p_contrast">Contraste</string>
+    <string name="p_sat">Saturation</string>
+    <string name="p_hue">Teinte générale</string>
+    <string name="p_vignette">Vignettage</string>
+    <string name="p_grain">Grain</string>
+    <string name="p_stars">Étoiles</string>
+    <string name="p_milky">Voie lactée</string>
+    <string name="p_nebula">Nébuleuse</string>
+    <string name="p_sky_yaw">Tourner le ciel</string>
+    <string name="p_sky_pitch">Monter ou descendre le ciel</string>
+    <string name="p_sky_roll">Pencher le ciel</string>
+
+    <string name="c_core">Cœur du disque</string>
+    <string name="c_mid">Disque</string>
+    <string name="c_edge">Bord du disque</string>
+    <string name="c_neb1">Nébuleuse, première teinte</string>
+    <string name="c_neb2">Nébuleuse, seconde teinte</string>
+    <string name="c_jets">Jets</string>
+    <string name="c_bg">Fond du ciel</string>
+    <string name="h_hue">Teinte</string>
+    <string name="h_sat">Saturation</string>
+    <string name="h_val">Luminosité</string>
+
+    <string name="o_quality">Qualité de l\'image</string>
+    <string name="q_auto">Auto</string>
+    <string name="q_eco">Éco</string>
+    <string name="q_mid">Moyenne</string>
+    <string name="q_high">Haute</string>
+    <string name="q_ultra">Ultra</string>
+    <string name="o_quality_help">Auto ajuste la finesse de l\'image pour rester fluide sur votre téléphone. Ultra calcule chaque pixel de l\'écran et demande une puce graphique puissante.</string>
+    <string name="o_fps">Images par seconde</string>
+    <string name="o_fps_help">Le mouvement est lent : 30 images par seconde suffisent et ménagent la batterie.</string>
+    <string name="o_motion">Mouvement</string>
+    <string name="o_gyro">Bouger quand j\'incline le téléphone</string>
+    <string name="o_parallax">Amplitude du mouvement</string>
+    <string name="o_scroll">Suivre le défilement des écrans d\'accueil</string>
+    <string name="o_saver">Ralentir en mode économie d\'énergie</string>
+    <string name="o_info">Aperçu calculé en %1$d × %2$d points, %3$s, %4$d ms par image.</string>
+    <string name="hdr_float">lumière en 16 bits</string>
+    <string name="hdr_10">lumière en 10 bits</string>
+
+    <string name="about_title">À propos</string>
+    <string name="about_version">Trou Noir %1$s. Le fond d\'écran ne tourne que lorsqu\'il est visible.</string>
+    <string name="about_privacy">Tout est calculé sur votre téléphone. L\'app ne demande aucune autorisation et n\'envoie rien sur internet.</string>
+    <string name="about_sky">Photographie de la Voie lactée : ESO/S. Brunier, licence CC BY 4.0.</string>
+    <string name="about_aces">Courbe de rendu des couleurs ACES : Stephen Hill, licence MIT.</string>
+    <string name="err_gl">Le trou noir ne peut pas s\'afficher sur cet appareil.\n\n%1$s</string>
+</resources>

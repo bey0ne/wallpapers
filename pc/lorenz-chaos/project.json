@@ -1,0 +1,429 @@
+{
+	"contentrating": "Everyone",
+	"description": "Attracteur de Lorenz en 3D : des centaines de trajectoires chaotiques lumineuses, bloom HDR, palettes, réactif à l'audio et à la souris.",
+	"file": "index.html",
+	"preview": "preview.jpg",
+	"tags": [
+		"Abstract"
+	],
+	"title": "Lorenz Chaos",
+	"type": "web",
+	"visibility": "private",
+	"general": {
+		"supportsaudioprocessing": true,
+		"properties": {
+			"schemecolor": {
+				"order": 0,
+				"text": "ui_browse_properties_scheme_color",
+				"type": "color",
+				"value": "0.48 0.18 1"
+			},
+			"palette": {
+				"order": 1,
+				"text": "Palette",
+				"type": "combo",
+				"value": 0,
+				"options": [
+					{
+						"label": "Spectre (original)",
+						"value": 0
+					},
+					{
+						"label": "Néon",
+						"value": 1
+					},
+					{
+						"label": "Aurore",
+						"value": 2
+					},
+					{
+						"label": "Braise",
+						"value": 3
+					},
+					{
+						"label": "Glacier",
+						"value": 4
+					},
+					{
+						"label": "Or",
+						"value": 5
+					},
+					{
+						"label": "Synthwave",
+						"value": 7
+					},
+					{
+						"label": "Feu et glace",
+						"value": 8
+					},
+					{
+						"label": "Sakura",
+						"value": 9
+					},
+					{
+						"label": "Abysses",
+						"value": 10
+					},
+					{
+						"label": "Opale",
+						"value": 11
+					},
+					{
+						"label": "Cosmos",
+						"value": 12
+					},
+					{
+						"label": "Rubis",
+						"value": 13
+					},
+					{
+						"label": "Terminal",
+						"value": 14
+					},
+					{
+						"label": "Couleur du thème",
+						"value": 6
+					}
+				]
+			},
+			"skyPalette": {
+				"order": 2,
+				"text": "Couleurs du ciel",
+				"type": "combo",
+				"value": 0,
+				"options": [
+					{
+						"label": "Comme les traînées",
+						"value": 0
+					},
+					{
+						"label": "Hubble (bleu et rouge)",
+						"value": 1
+					},
+					{
+						"label": "Néon",
+						"value": 2
+					},
+					{
+						"label": "Aurore",
+						"value": 3
+					},
+					{
+						"label": "Braise",
+						"value": 4
+					},
+					{
+						"label": "Glacier",
+						"value": 5
+					},
+					{
+						"label": "Or",
+						"value": 6
+					},
+					{
+						"label": "Améthyste",
+						"value": 7
+					},
+					{
+						"label": "Émeraude",
+						"value": 8
+					},
+					{
+						"label": "Noir et blanc",
+						"value": 9
+					},
+					{
+						"label": "Couleur choisie",
+						"value": 10
+					}
+				]
+			},
+			"skycolor": {
+				"order": 3,
+				"text": "Couleur du ciel",
+				"type": "color",
+				"value": "0.25 0.55 1",
+				"condition": "skyPalette.value == 10"
+			},
+			"count": {
+				"order": 4,
+				"text": "Particules",
+				"type": "slider",
+				"min": 100,
+				"max": 3000,
+				"value": 900,
+				"editable": true
+			},
+			"trail": {
+				"order": 5,
+				"text": "Longueur des traînées",
+				"type": "slider",
+				"min": 20,
+				"max": 400,
+				"value": 170,
+				"editable": true
+			},
+			"smooth": {
+				"order": 6,
+				"text": "Lissage des courbes",
+				"type": "slider",
+				"min": 1,
+				"max": 8,
+				"value": 4
+			},
+			"speed": {
+				"order": 7,
+				"text": "Vitesse des particules",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0.1,
+				"max": 3,
+				"value": 0.8
+			},
+			"spdMode": {
+				"text": "Vitesse différente au centre et sur les bords",
+				"type": "bool",
+				"value": true,
+				"order": 8
+			},
+			"spdIn": {
+				"text": "Vitesse au centre",
+				"type": "slider",
+				"min": 0.1,
+				"max": 6,
+				"step": 0.1,
+				"precision": 1,
+				"fraction": true,
+				"value": 2.0,
+				"condition": "spdMode.value == true",
+				"order": 9
+			},
+			"spdOut": {
+				"text": "Vitesse sur les bords",
+				"type": "slider",
+				"min": 0.1,
+				"max": 6,
+				"step": 0.1,
+				"precision": 1,
+				"fraction": true,
+				"value": 0.5,
+				"condition": "spdMode.value == true",
+				"order": 10
+			},
+			"brightness": {
+				"order": 11,
+				"text": "Luminosité",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0.2,
+				"max": 3,
+				"value": 1
+			},
+			"bloom": {
+				"order": 12,
+				"text": "Halo (bloom)",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 3,
+				"value": 1
+			},
+			"heads": {
+				"order": 13,
+				"text": "Éclat des têtes",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 3,
+				"value": 1
+			},
+			"hueSpeed": {
+				"order": 14,
+				"text": "Défilement des couleurs",
+				"type": "slider",
+				"fraction": true,
+				"precision": 3,
+				"min": 0,
+				"max": 0.2,
+				"value": 0.05
+			},
+			"spread": {
+				"order": 15,
+				"text": "Étalement de la palette",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 4,
+				"value": 1
+			},
+			"autoRotate": {
+				"order": 16,
+				"text": "Rotation automatique",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": -0.5,
+				"max": 0.5,
+				"value": 0
+			},
+			"sway": {
+				"order": 17,
+				"text": "Balancement de la caméra",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 2,
+				"value": 0
+			},
+			"morph": {
+				"order": 18,
+				"text": "Respiration de la forme",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 2,
+				"value": 0
+			},
+			"mouse": {
+				"order": 19,
+				"text": "Suivre la souris",
+				"type": "bool",
+				"value": true
+			},
+			"mouseStrength": {
+				"order": 20,
+				"text": "Amplitude souris",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 2,
+				"value": 1,
+				"condition": "mouse.value == true"
+			},
+			"move": {
+				"order": 21,
+				"text": "Mouvement",
+				"type": "combo",
+				"value": 1,
+				"condition": "mouse.value == true",
+				"options": [
+					{
+						"label": "Classique",
+						"value": 0
+					},
+					{
+						"label": "Fluide",
+						"value": 1
+					},
+					{
+						"label": "Élastique",
+						"value": 2
+					},
+					{
+						"label": "Apesanteur",
+						"value": 3
+					},
+					{
+						"label": "Toupie",
+						"value": 4
+					},
+					{
+						"label": "Aimant",
+						"value": 5
+					}
+				]
+			},
+			"stars": {
+				"order": 22,
+				"text": "Étoiles",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 3,
+				"value": 1
+			},
+			"nebula": {
+				"order": 23,
+				"text": "Nébuleuse",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 3,
+				"value": 1
+			},
+			"audio": {
+				"order": 24,
+				"text": "Réagir à l'audio",
+				"type": "bool",
+				"value": true
+			},
+			"audioGain": {
+				"order": 25,
+				"text": "Sensibilité audio",
+				"type": "slider",
+				"fraction": true,
+				"precision": 2,
+				"min": 0,
+				"max": 4,
+				"value": 1,
+				"condition": "audio.value == true"
+			},
+			"ribbon": {
+				"order": 26,
+				"text": "Départ en ruban (comme l'original)",
+				"type": "bool",
+				"value": false
+			},
+			"quality": {
+				"order": 27,
+				"text": "Qualité",
+				"type": "combo",
+				"value": 0,
+				"options": [
+					{
+						"label": "Auto (baisse la résolution seulement si le PC rame)",
+						"value": 0
+					},
+					{
+						"label": "Toujours maximale",
+						"value": 1
+					}
+				]
+			},
+			"aa": {
+				"order": 28,
+				"text": "Anticrénelage",
+				"type": "combo",
+				"value": 1,
+				"options": [
+					{
+						"label": "Analytique (net et léger, recommandé)",
+						"value": 1
+					},
+					{
+						"label": "MSAA 4× (lourd)",
+						"value": 4
+					},
+					{
+						"label": "MSAA 2×",
+						"value": 2
+					},
+					{
+						"label": "Désactivé",
+						"value": 0
+					}
+				]
+			}
+		}
+	}
+}

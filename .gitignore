@@ -1,0 +1,19 @@
+# Compilation
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+
+# Clés privées (la clé de Lorenz Chaos, publique exprès, est autorisée plus bas)
+*.keystore
+*.jks
+keystore.properties
+!android/lorenz-chaos/lorenz.keystore
+
+# Éditeurs et système
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

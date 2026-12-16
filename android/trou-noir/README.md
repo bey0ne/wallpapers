@@ -1,0 +1,89 @@
+# Trou Noir — fond d'écran animé pour Android
+
+![Trou noir modèle Interstellar devant la Voie lactée](apercu/banniere.jpg)
+
+Un trou noir calculé en temps réel sur le téléphone, pixel par pixel : la lumière suit sa vraie
+trajectoire courbée autour de lui. On voit donc le dessus **et** le dessous du disque, l'anneau de
+photons fin comme un cheveu, et la Voie lactée tordue par la gravité derrière lui. Le disque tourne
+plus vite près du bord du trou, son côté qui vient vers nous est plus brillant que l'autre, et
+l'animation boucle en une heure sans le moindre à-coup.
+
+Tout se règle depuis l'app : le modèle, la position et la taille du trou noir, l'inclinaison et
+l'angle du disque, les couleurs, la lumière, le ciel. On regarde le résultat en direct, puis
+« Appliquer » le pose en fond d'écran.
+
+## Les 13 modèles
+
+![Les 13 modèles](apercu/modeles.jpg)
+
+Interstellar, Brasier, Voie lactée, Quasar bleu, Néon Synthwave, Supernova rouge, Aurore émeraude,
+Anneaux d'or, Nébuleuse rose, Glace, Éclipse, Monochrome et Void OLED (fond noir pur, idéal pour
+les écrans OLED). Chaque modèle sert de point de départ : on le modifie, puis on enregistre sa
+version dans « Mes créations ».
+
+## L'app
+
+<p align="center">
+  <img src="apercu/app.png" width="260" alt="Écran principal avec l'aperçu et les modèles">
+  <img src="apercu/plein-ecran.png" width="260" alt="Aperçu en plein écran">
+  <img src="apercu/accueil.png" width="260" alt="Le fond d'écran sur l'écran d'accueil">
+</p>
+
+- **Aperçu en direct** aux proportions exactes de l'écran ; un toucher le passe en plein écran.
+- **Gestes sur l'aperçu** : un doigt déplace le trou noir, pincer change sa taille, tourner deux
+  doigts change son angle, glisser deux doigts vers le haut ou le bas incline le disque.
+- **Onglets de réglages** : Cadrage, Disque, Lumière, Ciel, Couleurs. Un double toucher sur un
+  curseur le remet à la valeur du modèle.
+- **Annuler**, **revenir au modèle d'origine** et **tirage au hasard** (une palette harmonieuse
+  à chaque fois).
+- **Mes créations** : enregistrer ses réglages avec leur vignette, les renommer, les supprimer.
+- **Options** : qualité de l'image (Auto s'adapte au téléphone), 20, 30 ou 60 images par seconde,
+  léger mouvement quand on incline le téléphone, suivi du défilement des écrans d'accueil,
+  ralentissement en mode économie d'énergie.
+
+Le fond d'écran ne calcule rien quand il n'est pas visible. L'app ne demande aucune autorisation
+et n'envoie rien sur internet.
+
+## Installation
+
+1. Télécharger [`TrouNoir-2.0.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.0).
+2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
+3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
+
+Android 8.0 ou plus récent, avec OpenGL ES 3.0 (presque tous les téléphones depuis 2015). Si
+l'animation saccade sur un vieux téléphone, choisir **Éco** dans Options → Qualité de l'image.
+
+## Compiler
+
+Il faut le JDK 17 ou plus récent et le SDK Android 35.
+
+```
+./gradlew assembleRelease        (gradlew.bat assembleRelease sous Windows)
+```
+
+L'APK sort dans `app/build/outputs/apk/release/`. Il est signé avec la clé de débogage d'Android,
+sauf si un fichier `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`)
+est présent à la racine : celui de l'auteur reste sur son ordinateur et ne doit jamais être publié.
+
+## Comment ça marche
+
+- **Rayons lumineux** : pour chaque pixel, la trajectoire de la lumière autour d'un trou noir de
+  Schwarzschild est intégrée (équation de Binet, Runge-Kutta d'ordre 4), avec la taille du pixel
+  suivie le long du rayon pour un rendu net sans scintillement.
+- **Disque d'accrétion** : profil de température de Novikov-Thorne, décalage vers le rouge
+  gravitationnel et effet Doppler relativiste, anneaux en rotation différentielle qui font un
+  nombre entier de tours en une heure (boucle parfaite).
+- **Image** : rendu HDR en virgule flottante (repli en 10 bits sur les puces qui ne savent pas
+  faire), halo lumineux en 7 niveaux, courbe de couleurs ACES, vignettage et grain.
+- **Qualité automatique** : l'app mesure le temps de calcul de chaque image et ajuste la finesse
+  du rendu pour rester fluide.
+- Les shaders (`app/src/main/assets/shaders/`) sont partagés tels quels avec un banc d'essai WebGL 2
+  (`tools/harness/`), qui sert à produire les vignettes et les images de cette page dans Chrome.
+
+## Crédits
+
+- Photographie de la Voie lactée : [ESO/S. Brunier](https://www.eso.org/public/images/eso0932a/),
+  licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Courbe de couleurs ACES : ajustement de Stephen Hill, repris de
+  [BakingLab](https://github.com/TheRealMJP/BakingLab) (MJP), licence MIT
+  (texte complet dans `app/src/main/assets/shaders/composite.frag`).

@@ -1,0 +1,237 @@
+{
+  "file": "index.html",
+  "type": "web",
+  "title": "Coalescence",
+  "description": "Une seule petite goutte suit la souris en coulant comme une goutte de pluie : elle s'accroche, file en s'étirant en larme, tremble en s'arrêtant et laisse derrière elle un filet qui se casse en perles. Quand elle touche une autre goutte, elles fusionnent : un pont de liquide s'ouvre, la petite se vide dans la grande, qui se bombe puis tremble. Quatre thèmes au choix : Microscopique, Goutte de pluie, Mercure et Miel, chacun avec plusieurs palettes de couleurs et une couleur libre.",
+  "preview": "preview.gif",
+  "tags": [
+    "Abstract"
+  ],
+  "general": {
+    "supportsaudioprocessing": false,
+    "properties": {
+      "theme": {
+        "text": "Thème",
+        "type": "combo",
+        "value": "0",
+        "order": 0,
+        "options": [
+          {
+            "label": "Microscopique",
+            "value": "0"
+          },
+          {
+            "label": "Goutte de pluie",
+            "value": "1"
+          },
+          {
+            "label": "Mercure",
+            "value": "2"
+          },
+          {
+            "label": "Miel",
+            "value": "3"
+          }
+        ]
+      },
+      "decor": {
+        "text": "Décor",
+        "type": "combo",
+        "value": "0",
+        "order": 1,
+        "options": [
+          {
+            "label": "Pêche",
+            "value": "0"
+          },
+          {
+            "label": "Bordeaux",
+            "value": "1"
+          },
+          {
+            "label": "Rose",
+            "value": "2"
+          },
+          {
+            "label": "Ambre",
+            "value": "3"
+          }
+        ],
+        "condition": "theme.value == 0"
+      },
+      "dropcolors": {
+        "text": "Couleurs de la goutte",
+        "type": "combo",
+        "value": "0",
+        "order": 2,
+        "options": [
+          {
+            "label": "D'origine",
+            "value": "0"
+          },
+          {
+            "label": "Lagon",
+            "value": "1"
+          },
+          {
+            "label": "Néon",
+            "value": "2"
+          },
+          {
+            "label": "Ma couleur",
+            "value": "3"
+          }
+        ],
+        "condition": "theme.value == 0"
+      },
+      "raincolors": {
+        "text": "Lumières derrière la vitre",
+        "type": "combo",
+        "value": "0",
+        "order": 3,
+        "options": [
+          {
+            "label": "Ville la nuit",
+            "value": "0"
+          },
+          {
+            "label": "Coucher de soleil",
+            "value": "1"
+          },
+          {
+            "label": "Forêt",
+            "value": "2"
+          },
+          {
+            "label": "Néon",
+            "value": "3"
+          },
+          {
+            "label": "Ma couleur",
+            "value": "4"
+          }
+        ],
+        "condition": "theme.value == 1"
+      },
+      "metal": {
+        "text": "Métal",
+        "type": "combo",
+        "value": "0",
+        "order": 4,
+        "options": [
+          {
+            "label": "Argent",
+            "value": "0"
+          },
+          {
+            "label": "Or",
+            "value": "1"
+          },
+          {
+            "label": "Cuivre",
+            "value": "2"
+          },
+          {
+            "label": "Ma couleur",
+            "value": "3"
+          }
+        ],
+        "condition": "theme.value == 2"
+      },
+      "honey": {
+        "text": "Miel",
+        "type": "combo",
+        "value": "1",
+        "order": 5,
+        "options": [
+          {
+            "label": "Acacia",
+            "value": "0"
+          },
+          {
+            "label": "Ambré",
+            "value": "1"
+          },
+          {
+            "label": "Châtaignier",
+            "value": "2"
+          },
+          {
+            "label": "Ma couleur",
+            "value": "3"
+          }
+        ],
+        "condition": "theme.value == 3"
+      },
+      "mycolor": {
+        "text": "Ma couleur",
+        "type": "color",
+        "value": "1 0.45 0.2",
+        "order": 6
+      },
+      "dropsize": {
+        "text": "Taille de la goutte",
+        "type": "slider",
+        "min": 0.4,
+        "max": 2.5,
+        "value": 1,
+        "fraction": true,
+        "precision": 2,
+        "order": 7
+      },
+      "follow": {
+        "text": "Vitesse de la goutte",
+        "type": "slider",
+        "min": 0,
+        "max": 2,
+        "value": 1,
+        "fraction": true,
+        "precision": 2,
+        "order": 8
+      },
+      "trail": {
+        "text": "Liquide laissé derrière la goutte",
+        "type": "slider",
+        "min": 0,
+        "max": 2,
+        "value": 1,
+        "fraction": true,
+        "precision": 2,
+        "order": 9
+      },
+      "dry": {
+        "text": "Secondes avant que les perles sèchent",
+        "type": "slider",
+        "min": 5,
+        "max": 120,
+        "value": 45,
+        "fraction": false,
+        "order": 10
+      },
+      "quality": {
+        "text": "Qualité",
+        "type": "combo",
+        "value": "-1",
+        "order": 11,
+        "options": [
+          {
+            "label": "Auto",
+            "value": "-1"
+          },
+          {
+            "label": "Basse",
+            "value": "0"
+          },
+          {
+            "label": "Moyenne",
+            "value": "1"
+          },
+          {
+            "label": "Haute",
+            "value": "2"
+          }
+        ]
+      }
+    }
+  }
+}

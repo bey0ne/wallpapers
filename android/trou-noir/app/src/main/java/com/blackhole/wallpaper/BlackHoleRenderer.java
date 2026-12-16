@@ -1,0 +1,588 @@
+package com.blackhole.wallpaper;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.Matrix;
+import android.graphics.Rect;
+import android.opengl.GLES30;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.util.Log;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashMap;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * Dessine le trou noir : scène HDR à résolution réduite, halo (chaîne de réductions puis de remontées),
+ * puis image finale étalonnée. Le même enchaînement que tools/harness/index.html, avec les mêmes shaders.
+ */
+final class BlackHoleRenderer implements GLSurfaceView.Renderer {
+    private static final String TAG = "TrouNoir";
+    private static final double LOOP_SECONDS = 3600.0;
+    /** Par niveau de qualité : échelle de rendu, pas d'intégration, octaves de bruit, nappes du disque. */
+    private static final float[][] QUALITY = {{0.50f, 8, 3, 1}, {0.62f, 10, 3, 3}, {0.75f, 12, 4, 3}, {1.00f, 14, 5, 3}};
+    /** Qualité automatique : plafonnée sous la pleine définition, pour ménager batterie et température. */
+    private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f, 0.87f};
+
+    private static final class Program {
+        int id;
+        String[] names;
+        int[] types, locs;
+    }
+
+    private static final class Target {
+        int tex, fbo, w, h;
+    }
+
+    /** Reçoit une vignette (appelé depuis le fil de rendu). */
+    interface CaptureCallback {
+        void onCapture(Bitmap thumbnail);
+    }
+
+    private static final class Capture {
+        HashMap<String, float[]> uniforms;
+        CaptureCallback callback;
+    }
+
+    private final Context ctx;
+    private volatile HashMap<String, float[]> params = new HashMap<>();
+    /** 0 automatique, 1 éco … 4 ultra. */
+    volatile int quality;
+    volatile int fps = 30;
+    volatile boolean lowPower;
+    /** Parallaxe visée, -1..1 (capteurs et défilement des écrans d'accueil). */
+    volatile float tiltX, tiltY;
+    /** Message si la puce graphique refuse quelque chose (affiché par l'app). */
+    volatile String error;
+    /** Zone de l'écran où dessiner : gauche, haut, largeur, hauteur, en fractions (aperçu réduit de l'app). */
+    volatile float[] view = {0f, 0f, 1f, 1f};
+    /** Part de l'écran qui fixe la finesse du rendu (1 = plein écran). */
+    volatile float resFrac = 1f;
+    /** Mesures affichées dans les options. */
+    /** Essai : rendu 10 bits même si la puce sait faire mieux. */
+    volatile boolean forceFallback;
+    /** Essai : photo du ciel en pleine définition même avec peu de mémoire. */
+    volatile boolean forceFullSky;
+    volatile int statW, statH;
+    volatile float statMs;
+    volatile boolean statFloat;
+    private volatile Capture pendingCapture;
+
+    private Program scene, down, up, comp;
+    private int vao, texNoise, texSky, tSrc, tLow, tHigh, tScene, tBloom;
+    private float skyW = 1f;
+    private boolean floatTargets, ready;
+    private Target sceneT;
+    private Target[] downT = new Target[0], upT = new Target[0];
+    private int outW = 1, outH = 1;
+
+    private double time, drift;
+    private long lastNanos;
+    private int frame, tick;
+    private float px, py;
+    private int autoLevel = 2, slow, fast, hold;
+
+    private final HashMap<String, float[]> computed = new HashMap<>();
+    private final float[] cRes = new float[2], cOutRes = new float[2], cPar = new float[2], cTexel = new float[2];
+    private final float[] cAz = new float[1], cFrame = new float[1], cSkyW = new float[1], cSteps = new float[1];
+    private final float[] cExposure = new float[1];
+    private float fade;
+    private final float[] cOct = new float[1], cSheets = new float[1], cSpread = new float[1], cNorm = new float[1], cKaris = new float[1];
+
+    BlackHoleRenderer(Context c) {
+        ctx = c.getApplicationContext();
+        computed.put("uRes", cRes);
+        computed.put("uOutRes", cOutRes);
+        computed.put("uParallax", cPar);
+        computed.put("uTexel", cTexel);
+        computed.put("uAzimuth", cAz);
+        computed.put("uFrame", cFrame);
+        computed.put("uSkyW", cSkyW);
+        computed.put("uSteps", cSteps);
+        computed.put("uOctaves", cOct);
+        computed.put("uSheets", cSheets);
+        computed.put("uSpread", cSpread);
+        computed.put("uBloomNorm", cNorm);
+        computed.put("uKaris", cKaris);
+        computed.put("uExposure", cExposure);
+    }
+
+    /** Nouvelles valeurs (prises telles quelles : la table ne doit plus être modifiée ensuite). */
+    void setParams(HashMap<String, float[]> uniforms) { params = uniforms; }
+
+    /** Demande une vignette 240 × 360 calculée avec ces valeurs, à la prochaine image. */
+    void capture(HashMap<String, float[]> uniforms, CaptureCallback callback) {
+        Capture c = new Capture();
+        c.uniforms = uniforms;
+        c.callback = callback;
+        pendingCapture = c;
+    }
+
+    // ------------------------------------------------------------------------------------------ mise en place
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        // Nouveau contexte : tous les anciens objets GL ont disparu avec le précédent.
+        ready = false;
+        fade = 0f;
+        sceneT = null;
+        downT = new Target[0];
+        upT = new Target[0];
+        try {
+            String ext = GLES30.glGetString(GLES30.GL_EXTENSIONS);
+            floatTargets = !forceFallback && ext != null && (ext.contains("EXT_color_buffer_half_float") || ext.contains("EXT_color_buffer_float"));
+            if (floatTargets) {
+                try {
+                    free(target(4, 4));
+                } catch (RuntimeException e) {
+                    floatTargets = false;
+                }
+            }
+            String common = Params.readAsset(ctx, "shaders/common.glsl");
+            scene = program(common, "scene.vert", "scene.frag");
+            down = program(common, "fullscreen.vert", "bloom_down.frag");
+            up = program(common, "fullscreen.vert", "bloom_up.frag");
+            comp = program(common, "fullscreen.vert", "composite.frag");
+            int[] id = new int[1];
+            GLES30.glGenVertexArrays(1, id, 0);
+            vao = id[0];
+            texNoise = loadNoise();
+            texSky = loadSky();
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST);
+            GLES30.glDisable(GLES30.GL_BLEND);
+            GLES30.glDisable(GLES30.GL_DITHER);
+            error = null;
+            ready = true;
+            Log.i(TAG, "prêt : " + GLES30.glGetString(GLES30.GL_RENDERER) + (floatTargets ? ", HDR flottant" : ", HDR 10 bits")
+                    + ", ciel " + (int) skyW + " px");
+        } catch (IOException | RuntimeException e) {
+            error = String.valueOf(e.getMessage());
+            Log.e(TAG, "initialisation impossible", e);
+        }
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int width, int height) {
+        outW = Math.max(1, width);
+        outH = Math.max(1, height);
+    }
+
+    private int compile(int type, String name, String common) throws IOException {
+        String head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+                + (floatTargets ? "#define HDR_FLOAT\n" : "");
+        int s = GLES30.glCreateShader(type);
+        GLES30.glShaderSource(s, head + common + "\n#line 1\n" + Params.readAsset(ctx, "shaders/" + name));
+        GLES30.glCompileShader(s);
+        int[] ok = new int[1];
+        GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            String log = GLES30.glGetShaderInfoLog(s);
+            GLES30.glDeleteShader(s);
+            throw new IllegalStateException(name + " : " + log);
+        }
+        return s;
+    }
+
+    private Program program(String common, String vs, String fs) throws IOException {
+        int v = compile(GLES30.GL_VERTEX_SHADER, vs, common), f = compile(GLES30.GL_FRAGMENT_SHADER, fs, common);
+        Program p = new Program();
+        p.id = GLES30.glCreateProgram();
+        GLES30.glAttachShader(p.id, v);
+        GLES30.glAttachShader(p.id, f);
+        GLES30.glLinkProgram(p.id);
+        GLES30.glDeleteShader(v);
+        GLES30.glDeleteShader(f);
+        int[] n = new int[1];
+        GLES30.glGetProgramiv(p.id, GLES30.GL_LINK_STATUS, n, 0);
+        if (n[0] == 0) throw new IllegalStateException(fs + " : " + GLES30.glGetProgramInfoLog(p.id));
+        GLES30.glGetProgramiv(p.id, GLES30.GL_ACTIVE_UNIFORMS, n, 0);
+        p.names = new String[n[0]];
+        p.types = new int[n[0]];
+        p.locs = new int[n[0]];
+        int[] size = new int[1], type = new int[1];
+        for (int i = 0; i < n[0]; i++) {
+            p.names[i] = GLES30.glGetActiveUniform(p.id, i, size, 0, type, 0);
+            p.types[i] = type[0];
+            p.locs[i] = GLES30.glGetUniformLocation(p.id, p.names[i]);
+        }
+        return p;
+    }
+
+    private static int newTexture(int wrapS, int wrapT, int minFilter) {
+        int[] id = new int[1];
+        GLES30.glGenTextures(1, id, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id[0]);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, wrapS);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, wrapT);
+        return id[0];
+    }
+
+    private int loadNoise() throws IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inScaled = false;
+        o.inPremultiplied = false;
+        Bitmap b;
+        try (InputStream in = ctx.getAssets().open("textures/noise.png")) {
+            b = BitmapFactory.decodeStream(in, null, o);
+        }
+        if (b == null) throw new IOException("noise.png illisible");
+        int tex = newTexture(GLES30.GL_REPEAT, GLES30.GL_REPEAT, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, b, 0);
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
+        b.recycle();
+        return tex;
+    }
+
+    /** La Voie lactée, décodée par bandes pour ne jamais garder l'image entière en mémoire. */
+    private int loadSky() {
+        int tex = newTexture(GLES30.GL_REPEAT, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR);
+        skyW = 1f;
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_SRGB8_ALPHA8, 1, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE,
+                ByteBuffer.allocateDirect(4));
+        BitmapRegionDecoder dec = null;
+        try (InputStream in = ctx.getAssets().open("textures/sky.jpg")) {
+            @SuppressWarnings("deprecation")
+            BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(in, false);
+            dec = d;
+            if (dec == null) return tex;
+            int w = dec.getWidth(), h = dec.getHeight();
+            int[] max = new int[1];
+            GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, max, 0);
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            if (am != null) am.getMemoryInfo(mi);
+            // Pleine définition (43 Mo de mémoire graphique) à partir de 8 Go de mémoire vive, moitié en dessous.
+            int sample = (am == null || am.isLowRamDevice() || mi.totalMem < 7_000_000_000L) && !forceFullSky ? 2 : 1;
+            while (w / sample > max[0]) sample *= 2;
+            int tw = w / sample, th = h / sample;
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_SRGB8_ALPHA8, tw, th, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = sample;
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            int strip = 256 * sample;
+            ByteBuffer buf = null;
+            for (int y = 0; y < th * sample; y += strip) {
+                Bitmap b = dec.decodeRegion(new Rect(0, y, tw * sample, Math.min(th * sample, y + strip)), o);
+                if (b == null) throw new IOException("bande illisible");
+                int bw = Math.min(b.getWidth(), tw), bh = Math.min(b.getHeight(), th - y / sample);
+                if (buf == null || buf.capacity() < b.getByteCount()) buf = ByteBuffer.allocateDirect(b.getByteCount());
+                buf.clear();
+                b.copyPixelsToBuffer(buf);
+                buf.position(0);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, b.getRowBytes() / 4);
+                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, y / sample, bw, bh, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf);
+                b.recycle();
+            }
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+            skyW = tw;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            // Sans la photo du ciel, le fond d'écran reste utilisable (étoiles calculées).
+            Log.w(TAG, "ciel indisponible", e);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_SRGB8_ALPHA8, 1, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE,
+                    ByteBuffer.allocateDirect(4));
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            skyW = 1f;
+        } finally {
+            if (dec != null) dec.recycle();
+        }
+        return tex;
+    }
+
+    // ------------------------------------------------------------------------------------------ cibles de rendu
+
+    private Target target(int w, int h) {
+        Target t = new Target();
+        t.w = w;
+        t.h = h;
+        t.tex = newTexture(GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR);
+        if (floatTargets) {
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
+        } else {
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGB10_A2, w, h, 0, GLES30.GL_RGBA,
+                    GLES30.GL_UNSIGNED_INT_2_10_10_10_REV, null);
+        }
+        int[] id = new int[1];
+        GLES30.glGenFramebuffers(1, id, 0);
+        t.fbo = id[0];
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, t.tex, 0);
+        int status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            free(t);
+            throw new IllegalStateException("cible de rendu refusée (" + w + "x" + h + ", " + Integer.toHexString(status) + ")");
+        }
+        return t;
+    }
+
+    private static void free(Target t) {
+        GLES30.glDeleteTextures(1, new int[]{t.tex}, 0);
+        GLES30.glDeleteFramebuffers(1, new int[]{t.fbo}, 0);
+    }
+
+    private void ensureTargets(int w, int h) {
+        if (sceneT != null && sceneT.w == w && sceneT.h == h) return;
+        if (sceneT != null) free(sceneT);
+        for (Target t : downT) free(t);
+        for (Target t : upT) free(t);
+        sceneT = target(w, h);
+        Target[] d = new Target[7];
+        int n = 0, lw = w, lh = h;
+        for (int i = 0; i < 7; i++) {
+            lw = Math.max(1, lw >> 1);
+            lh = Math.max(1, lh >> 1);
+            if (i >= 3 && Math.min(lw, lh) < 6) break;
+            d[n++] = target(lw, lh);
+        }
+        downT = new Target[n];
+        System.arraycopy(d, 0, downT, 0, n);
+        upT = new Target[Math.max(0, n - 1)];
+        for (int i = 0; i < upT.length; i++) upT[i] = target(downT[i].w, downT[i].h);
+    }
+
+    // ------------------------------------------------------------------------------------------------- dessin
+
+    private int samplerTex(String name) {
+        switch (name) {
+            case "uNoise": return texNoise;
+            case "uSky": return texSky;
+            case "uSrc": return tSrc;
+            case "uLow": return tLow;
+            case "uHigh": return tHigh;
+            case "uScene": return tScene;
+            case "uBloom": return tBloom;
+            default: return 0;
+        }
+    }
+
+    private void use(Program p, HashMap<String, float[]> pr) {
+        GLES30.glUseProgram(p.id);
+        int unit = 0;
+        for (int i = 0; i < p.names.length; i++) {
+            int loc = p.locs[i];
+            int type = p.types[i];
+            if (type == GLES30.GL_SAMPLER_2D) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, samplerTex(p.names[i]));
+                GLES30.glUniform1i(loc, unit++);
+                continue;
+            }
+            if (type == GLES30.GL_UNSIGNED_INT) {
+                GLES30.glUniform1ui(loc, tick);
+                continue;
+            }
+            float[] f = computed.get(p.names[i]);
+            if (f == null) f = pr.get(p.names[i]);
+            if (f == null) continue;
+            if (type == GLES30.GL_FLOAT) GLES30.glUniform1f(loc, f[0]);
+            else if (type == GLES30.GL_FLOAT_VEC2 && f.length >= 2) GLES30.glUniform2f(loc, f[0], f[1]);
+            else if (type == GLES30.GL_FLOAT_VEC3 && f.length >= 3) GLES30.glUniform3f(loc, f[0], f[1], f[2]);
+            else if (type == GLES30.GL_INT) GLES30.glUniform1i(loc, (int) f[0]);
+        }
+    }
+
+    private void draw(Target t) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
+        GLES30.glViewport(0, 0, t.w, t.h);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+    }
+
+    /** Toute la chaîne : scène HDR en sw × sh, halo, puis image finale dans la zone donnée de l'écran. */
+    private void pipeline(HashMap<String, float[]> pr, float[] lvl, int sw, int sh, int vx, int vy, int vw, int vh) {
+        ensureTargets(sw, sh);
+        cRes[0] = sw;
+        cRes[1] = sh;
+        cOutRes[0] = vw;
+        cOutRes[1] = vh;
+        cAz[0] = (float) ((value(pr, "uAzimuth", 0f) + drift) % 360.0);
+        cExposure[0] = value(pr, "uExposure", 1f) * fade * fade * (3f - 2f * fade);     // apparition en fondu
+        cSteps[0] = lvl[1];
+        cOct[0] = lvl[2];
+        cSheets[0] = lvl[3];
+        float spread = 0.5f + 0.65f * value(pr, "uGlowSize", 0.45f);
+        float norm = 0f;
+        for (int i = 0; i < downT.length; i++) norm += (float) Math.pow(spread, i);
+        cSpread[0] = spread;
+        cNorm[0] = 1f / Math.max(norm, 1e-3f);
+
+        GLES30.glBindVertexArray(vao);
+        use(scene, pr);
+        draw(sceneT);
+        Target prev = sceneT;
+        for (int i = 0; i < downT.length; i++) {
+            cTexel[0] = 1f / prev.w;
+            cTexel[1] = 1f / prev.h;
+            cKaris[0] = i == 0 ? 1f : 0f;
+            tSrc = prev.tex;
+            use(down, pr);
+            draw(downT[i]);
+            prev = downT[i];
+        }
+        Target low = downT[downT.length - 1];
+        for (int i = downT.length - 2; i >= 0; i--) {
+            cTexel[0] = 1f / low.w;
+            cTexel[1] = 1f / low.h;
+            tLow = low.tex;
+            tHigh = downT[i].tex;
+            use(up, pr);
+            draw(upT[i]);
+            low = upT[i];
+        }
+        tScene = sceneT.tex;
+        tBloom = low.tex;
+        use(comp, pr);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(vx, vy, vw, vh);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+    }
+
+    /** Vignette d'une création : calculée dans un coin de l'écran, relue, puis recouverte par l'image normale. */
+    private void takeCapture(Capture cap) {
+        int tw = Math.min(240, outW), th = Math.min(360, outH);
+        pipeline(cap.uniforms, QUALITY[3], tw * 2, th * 2, 0, 0, tw, th);
+        ByteBuffer buf = ByteBuffer.allocateDirect(tw * th * 4).order(ByteOrder.nativeOrder());
+        GLES30.glReadPixels(0, 0, tw, th, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf);
+        Bitmap raw = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+        raw.copyPixelsFromBuffer(buf);
+        Matrix flip = new Matrix();
+        flip.preScale(1f, -1f);                       // OpenGL lit l'image de bas en haut
+        Bitmap out = Bitmap.createBitmap(raw, 0, 0, tw, th, flip, false);
+        raw.recycle();
+        cap.callback.onCapture(out);
+    }
+
+    private static float value(HashMap<String, float[]> pr, String name, float fallback) {
+        float[] f = pr.get(name);
+        return f == null ? fallback : f[0];
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        long now = System.nanoTime();
+        double dt = lastNanos == 0 ? 0 : Math.min(0.25, (now - lastNanos) * 1e-9);   // pas de saut après une pause
+        lastNanos = now;
+        HashMap<String, float[]> pr = params;
+        if (!ready || pr.isEmpty()) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            GLES30.glClearColor(0f, 0f, 0f, 1f);
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+            return;
+        }
+        time = (time + dt) % LOOP_SECONDS;
+        drift = (drift + value(pr, "uDrift", 0f) * dt) % 360.0;
+        tick = (int) (long) (time / LOOP_SECONDS * 4294967296.0);
+        frame++;
+        fade = Math.min(1f, fade + (float) dt / 0.6f);
+        float k = 1f - (float) Math.exp(-dt * 6.0);
+        px += (tiltX - px) * k;
+        py += (tiltY - py) * k;
+
+        // --- qualité : échelle de rendu rapportée à un écran de 1080 px de large
+        int q = lowPower ? 1 : quality;
+        float scale;
+        float[] lvl;
+        if (q <= 0) {
+            scale = AUTO_SCALE[autoLevel];
+            lvl = QUALITY[scale <= 0.5f ? 0 : scale < 0.75f ? 1 : scale < 0.87f ? 2 : 3];
+        } else {
+            lvl = QUALITY[Math.min(q, QUALITY.length) - 1];
+            scale = lvl[0];
+        }
+        scale *= Math.min(1f, 1080f / Math.min(outW, outH));
+        cPar[0] = px;
+        cPar[1] = py;
+        cFrame[0] = frame % 1024;
+        cSkyW[0] = skyW;
+
+        // Zone de dessin : tout l'écran pour le fond d'écran, un cadre réduit dans l'app.
+        float[] r = view;
+        boolean full = r[2] >= 0.999f && r[3] >= 0.999f;
+        int vw = outW, vh = outH, vx = 0, vy = 0;
+        if (!full) {
+            vw = Math.max(1, Math.round(r[2] * outW));
+            vh = Math.max(1, Math.round(r[3] * outH));
+            vx = Math.round(r[0] * outW);
+            vy = outH - Math.round(r[1] * outH) - vh;
+        }
+        float frac = Math.max(0.1f, Math.min(1f, resFrac));
+        int sw = Math.max(16, Math.round(outW * frac * scale)), sh = Math.max(16, Math.round(outH * frac * scale));
+
+        boolean measure = frame % 24 == 0;
+        try {
+            Capture cap = pendingCapture;
+            if (cap != null) {
+                pendingCapture = null;
+                takeCapture(cap);
+                measure = false;
+            }
+            long t0 = 0;
+            if (measure) {
+                GLES30.glFinish();
+                t0 = System.nanoTime();
+            }
+            if (!full) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                GLES30.glViewport(0, 0, outW, outH);
+                GLES30.glClearColor(0f, 0f, 0f, 1f);
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+            }
+            pipeline(pr, lvl, sw, sh, vx, vy, vw, vh);
+            if (measure) {
+                GLES30.glFinish();
+                statMs = (System.nanoTime() - t0) * 1e-6f;
+                if (q <= 0) adapt(statMs);
+            }
+        } catch (RuntimeException e) {
+            error = String.valueOf(e.getMessage());
+            ready = false;
+            sceneT = null;
+            downT = new Target[0];
+            upT = new Target[0];
+            Log.e(TAG, "rendu impossible", e);
+            return;
+        }
+        statW = sw;
+        statH = sh;
+        statFloat = floatTargets;
+        if (frame % 300 == 0 && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "rendu " + sw + "x" + sh + " dans " + vw + "x" + vh + ", " + statMs + " ms, niveau auto " + autoLevel);
+        }
+    }
+
+    /** Qualité automatique : la résolution de rendu suit ce que la puce graphique encaisse. */
+    private void adapt(float ms) {
+        float budget = 1000f / (fps <= 0 ? 60 : fps);
+        if (hold > 0) hold--;
+        if (ms > budget * 0.70f) {
+            fast = 0;
+            if (++slow >= 2 && autoLevel > 0) {
+                autoLevel--;
+                slow = 0;
+                hold = 40;                      // pas de remontée avant une quinzaine de secondes
+            }
+        } else if (ms < budget * 0.30f) {
+            slow = 0;
+            if (++fast >= 4 && hold == 0 && autoLevel < AUTO_SCALE.length - 1) {
+                autoLevel++;
+                fast = 0;
+            }
+        } else {
+            slow = 0;
+            fast = 0;
+        }
+    }
+}

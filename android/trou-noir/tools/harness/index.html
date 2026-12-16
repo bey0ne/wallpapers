@@ -1,0 +1,254 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Trou Noir — banc d'essai</title>
+<style>html, body { margin: 0; background: #000; } canvas { display: block; }</style>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// Banc d'essai WebGL2 : le même enchaînement de passes que BlackHoleRenderer.java, avec les mêmes shaders.
+const ASSETS = '../../app/src/main/assets/';
+const LOOP_SECONDS = 3600;
+const QUALITY = [
+  { scale: 0.50, steps: 8, octaves: 3, sheets: 1 },
+  { scale: 0.62, steps: 10, octaves: 3, sheets: 3 },
+  { scale: 0.75, steps: 12, octaves: 4, sheets: 3 },
+  { scale: 1.00, steps: 14, octaves: 5, sheets: 3 },
+];
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+const BH = window.BH = { log: [], presets: null };
+let src = {}, tex = {}, progs = {}, floatOK = false, targets = null;
+
+async function text(path) {
+  const r = await fetch(ASSETS + path + '?v=' + Date.now());
+  if (!r.ok) throw new Error('introuvable : ' + path);
+  return r.text();
+}
+function image(path) {
+  return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = ASSETS + path + '?v=' + Date.now(); });
+}
+function shader(type, name, code, hdr) {
+  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (hdr ? '#define HDR_FLOAT\n' : '');
+  const s = gl.createShader(type);
+  gl.shaderSource(s, head + src['shaders/common.glsl'] + '\n#line 1\n' + code);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + ' : ' + gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs, hdr) {
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs, src['shaders/' + vs], hdr));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs, src['shaders/' + fs], hdr));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(vs + '+' + fs + ' : ' + gl.getProgramInfoLog(p));
+  const uni = [];
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); uni.push({ name: a.name, type: a.type, loc: gl.getUniformLocation(p, a.name) }); }
+  return { p, uni };
+}
+function use(pr, values, samplers) {
+  gl.useProgram(pr.p);
+  let unit = 0;
+  for (const u of pr.uni) {
+    if (u.type === gl.SAMPLER_2D) {
+      gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, samplers[u.name]); gl.uniform1i(u.loc, unit++);
+      continue;
+    }
+    const v = values[u.name];
+    if (v === undefined) { if (!BH.missing[u.name]) { BH.missing[u.name] = 1; BH.log.push('uniforme sans valeur : ' + u.name); } continue; }
+    if (u.type === gl.FLOAT) gl.uniform1f(u.loc, v);
+    else if (u.type === gl.FLOAT_VEC2) gl.uniform2f(u.loc, v[0], v[1]);
+    else if (u.type === gl.FLOAT_VEC3) gl.uniform3f(u.loc, v[0], v[1], v[2]);
+    else if (u.type === gl.INT) gl.uniform1i(u.loc, v);
+    else if (u.type === gl.UNSIGNED_INT) gl.uniform1ui(u.loc, v);
+  }
+}
+function target(w, h, hdr) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  if (hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB10_A2, w, h, 0, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('cible de rendu refusée ' + w + 'x' + h + ' hdr=' + hdr);
+  return { t, f, w, h };
+}
+function freeTargets() {
+  if (!targets) return;
+  for (const t of [targets.scene, ...targets.down, ...targets.up]) { gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f); }
+  targets = null;
+}
+function makeTargets(w, h, hdr) {
+  const key = w + 'x' + h + ':' + hdr;
+  if (targets && targets.key === key) return;
+  freeTargets();
+  const down = [], up = [];
+  let lw = w, lh = h;
+  for (let i = 0; i < 7; i++) {
+    lw = Math.max(1, lw >> 1); lh = Math.max(1, lh >> 1);
+    if (i >= 3 && Math.min(lw, lh) < 6) break;
+    down.push(target(lw, lh, hdr));
+  }
+  for (let i = 0; i < down.length - 1; i++) up.push(target(down[i].w, down[i].h, hdr));
+  targets = { key, scene: target(w, h, hdr), down, up };
+}
+function draw(t) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
+  gl.viewport(0, 0, t ? t.w : canvas.width, t ? t.h : canvas.height);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+BH.init = async function () {
+  BH.missing = {};
+  const files = ['shaders/common.glsl', 'shaders/fullscreen.vert', 'shaders/scene.vert', 'shaders/scene.frag',
+    'shaders/bloom_down.frag', 'shaders/bloom_up.frag', 'shaders/composite.frag'];
+  for (const f of files) src[f] = await text(f);
+  BH.presets = JSON.parse(await text('presets.json'));
+  floatOK = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  BH.gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?';
+  progs = {};
+
+  const noise = await image('textures/noise.png');
+  tex.noise = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex.noise);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, noise);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  const sky = await image('textures/sky.jpg');
+  tex.sky = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex.sky);
+  if (sky) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, sky);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    BH.skyW = sky.width;
+  } else {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    BH.skyW = 1;
+    BH.log.push('ciel absent : textures/sky.jpg');
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return { gpu: BH.gpu, float: floatOK, sky: BH.skyW, presets: BH.presets.presets.map(p => p.id), log: BH.log };
+};
+
+BH.params = function (o) {
+  const all = BH.presets.presets;
+  const pr = typeof o.preset === 'number' ? all[o.preset] : all.find(p => p.id === o.preset) || all[0];
+  return Object.assign({}, BH.presets.defaults, pr.p, o.set || {});
+};
+
+// o : { preset, set: {…}, w, h, t (s), q (0..3), scale, hdr (false = repli 10 bits), type: 'png' | 'jpeg' | 'none' }
+BH.render = function (o) {
+  const P = BH.params(o);
+  const Q = Object.assign({}, QUALITY[o.q === undefined ? 3 : o.q]);
+  if (o.scale) Q.scale = o.scale;
+  for (const k of ['steps', 'octaves', 'sheets']) if (o[k] !== undefined) Q[k] = o[k];
+  const hdr = o.hdr === false ? false : floatOK;
+  const W = o.w || 540, H = o.h || 1200;
+  canvas.width = W; canvas.height = H;
+  const sw = Math.max(16, Math.round(W * Q.scale)), sh = Math.max(16, Math.round(H * Q.scale));
+  makeTargets(sw, sh, hdr);
+  const key = hdr ? 'f' : 'i';
+  if (!progs[key]) progs[key] = {
+    scene: program('scene.vert', 'scene.frag', hdr), down: program('fullscreen.vert', 'bloom_down.frag', hdr),
+    up: program('fullscreen.vert', 'bloom_up.frag', hdr), comp: program('fullscreen.vert', 'composite.frag', hdr),
+  };
+  const pg = progs[key];
+  const t = o.t || 0;
+  const U = {};
+  for (const k in P) U['u' + k[0].toUpperCase() + k.slice(1)] = P[k];
+  U.uCenter = [P.posX, P.posY];
+  U.uAzimuth = (P.azimuth + P.drift * t) % 360;
+  U.uParallax = o.parallax || [0, 0];
+  U.uRes = [sw, sh];
+  U.uOutRes = [W, H];
+  U.uTick = Math.floor((t % LOOP_SECONDS) / LOOP_SECONDS * 4294967296) >>> 0;
+  U.uFrame = Math.floor(t * 30) % 1024;
+  U.uSkyW = BH.skyW;
+  U.uSteps = Q.steps; U.uOctaves = Q.octaves; U.uSheets = Q.sheets;
+  const spread = 0.5 + 0.65 * P.glowSize;
+  let norm = 0;
+  for (let i = 0; i < targets.down.length; i++) norm += Math.pow(spread, i);
+  U.uSpread = spread; U.uBloomNorm = 1 / norm;
+
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  const t0 = performance.now();
+  use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky });
+  draw(targets.scene);
+  let prev = targets.scene;
+  for (let i = 0; i < targets.down.length; i++) {
+    use(pg.down, { uTexel: [1 / prev.w, 1 / prev.h], uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
+    draw(targets.down[i]);
+    prev = targets.down[i];
+  }
+  let low = targets.down[targets.down.length - 1];
+  for (let i = targets.down.length - 2; i >= 0; i--) {
+    use(pg.up, { uTexel: [1 / low.w, 1 / low.h], uSpread: spread }, { uLow: low.t, uHigh: targets.down[i].t });
+    draw(targets.up[i]);
+    low = targets.up[i];
+  }
+  use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t });
+  draw(null);
+  const px = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // attend la fin du rendu
+  let ms = performance.now() - t0;
+  if (o.bench) {                      // mesure : n fois la passe de scène seule, puis la chaîne entière
+    const n = o.bench, t1 = performance.now();
+    for (let i = 0; i < n; i++) { use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky }); draw(targets.scene); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.scene.f);
+    if (hdr) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
+    else gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, new Uint32Array(1));
+    ms = (performance.now() - t1) / n;
+  }
+  const err = gl.getError();
+  const out = { ms: Math.round(ms * 10) / 10, scene: sw + 'x' + sh, hdr, glError: err, log: BH.log.splice(0) };
+  if (o.type !== 'none') {
+    let cv = canvas;
+    if (o.crop || o.shrink) {          // recadrage [x, y, l, h] depuis le coin haut gauche, puis réduction éventuelle
+      const c = o.crop || [0, 0, W, H], k = o.shrink || 1;
+      cv = document.createElement('canvas');
+      cv.width = Math.round(c[2] / k); cv.height = Math.round(c[3] / k);
+      const g = cv.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(canvas, c[0], c[1], c[2], c[3], 0, 0, cv.width, cv.height);
+    }
+    out.data = cv.toDataURL(o.type === 'jpeg' ? 'image/jpeg' : 'image/png', o.quality || 0.92);
+  }
+  return out;
+};
+
+// Planche-contact : plusieurs rendus dans une seule image (pour comparer les modèles).
+BH.sheet = function (jobs, cols, cw, ch, type) {
+  const rows = Math.ceil(jobs.length / cols);
+  const cv = document.createElement('canvas');
+  cv.width = cols * cw; cv.height = rows * ch;
+  const g = cv.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  jobs.forEach((j, i) => {
+    BH.render(Object.assign({ type: 'none' }, j));
+    g.drawImage(canvas, (i % cols) * cw, Math.floor(i / cols) * ch, cw, ch);
+  });
+  return { ms: 0, scene: jobs.length + ' rendus', hdr: floatOK, glError: gl.getError(), log: BH.log.splice(0), data: cv.toDataURL(type === 'jpeg' ? 'image/jpeg' : 'image/png', 0.9) };
+};
+
+// Ouverture directe dans un navigateur : animation en continu.
+if (!navigator.webdriver && !new URLSearchParams(location.search).has('cdp')) {
+  BH.init().then(() => {
+    const q = new URLSearchParams(location.search);
+    const o = { preset: q.get('p') || 0, w: innerWidth, h: innerHeight, type: 'none', q: +(q.get('q') || 3), set: {} };
+    for (const [k, v] of q) if (k.startsWith('s.')) o.set[k.slice(2)] = +v;
+    const start = performance.now();
+    (function frame() { o.w = innerWidth; o.h = innerHeight; o.t = (performance.now() - start) / 1000 * +(q.get('x') || 1); BH.render(o); requestAnimationFrame(frame); })();
+  }).catch(e => { document.body.innerHTML = '<pre style="color:#f88;white-space:pre-wrap">' + e + '</pre>'; });
+}
+</script>

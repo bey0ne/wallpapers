@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coalescence</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f3b866; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// Goutte : une seule petite goutte qui suit la souris comme une goutte de pluie qui coule : elle s'accroche, file,
+// s'étire, laisse derrière elle un filet de liquide qui se casse en perles, et avale en fusionnant ce qu'elle
+// touche. Thèmes : le liquide à motifs de la vidéo (films microscopiques de liquides), une goutte de pluie sur une
+// vitre, du mercure sur une ardoise, du miel sur un marbre.
+// Distances en hauteurs d'écran (y de 0 en bas à 1 en haut, x de 0 à aspect).
+(() => {
+const qs = new URLSearchParams(location.search);
+const OFFLINE = qs.has('offline');
+
+// ---------------- réglages ----------------
+const cfg = {
+  theme: 0,        // 0 microscopique, 1 goutte de pluie, 2 mercure, 3 miel
+  dropSize: 1.0,   // taille de la goutte
+  follow: 1.0,     // vitesse de la goutte
+  trail: 1.0,      // quantité de liquide laissée derrière elle
+  dry: 45,         // secondes avant que les perles sèchent
+  decor: 0,        // microscopique : 0 pêche, 1 bordeaux, 2 rose, 3 ambre
+  dropColors: 0,   // microscopique : 0 celles de la vidéo, 1 lagon, 2 néon, 3 ma couleur
+  rainColors: 0,   // pluie : 0 ville la nuit, 1 coucher de soleil, 2 forêt, 3 néon, 4 ma couleur
+  metal: 0,        // mercure : 0 argent, 1 or, 2 cuivre, 3 ma couleur
+  honey: 1,        // miel : 0 acacia, 1 ambré, 2 châtaignier, 3 ma couleur
+  myColor: [1.0, 0.45, 0.20],
+  quality: -1,     // -1 auto, 0 basse, 1 moyenne, 2 haute
+};
+
+// ---------------- décors (couleurs relevées sur les captures de la vidéo) ----------------
+const hex = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255);
+// th : part de l'écran couverte par les liquides A et B ; lines : fils blancs ; mottle : encre tachetée
+// speck : points sombres ; bubbles : petites bulles ; oil : grosses gouttes d'huile floues
+const DECORS = [
+  { // pêche : la goutte corail sur un liquide jaune pêche, coulures orange et brunes
+    base: '#fac672', liqA: '#ec8a2c', liqB: '#8a3a14', covA: 0.12, covB: 0.03, lines: 0, mottle: 0,
+    lineCol: '#fff6ee', speck: 0.0, speckCol: '#7a2418', bubbles: 0.15, ringCol: '#fff6ea',
+    oil: 0, dropMul: [0.88, 0.50, 0.12], dropAdd: [0, 0, 0],
+    cellA: '#d0643a', cellB: '#d8a414', cellC: '#a8952e', outline: '#1d120d',
+    gapA: '#14223f', gapB: '#2a568e', gapC: '#8cc2e6', wall: '#0d1124', lip: '#fff3e0',
+    gloss: 1.0, fres: 1.0, shadow: '#47578c', shadowMix: 1, shadowAmt: 0.85, shell: 0,
+  },
+  { // bordeaux : encres orange et bordeaux, grosses bulles transparentes
+    base: '#fbbb78', liqA: '#cc6421', liqB: '#5e170a', covA: 0.22, covB: 0.12, lines: 0, mottle: 0.5,
+    lineCol: '#fff0f0', speck: 0.10, speckCol: '#5a1a14', bubbles: 0.3, ringCol: '#fff2f2',
+    oil: 0, dropMul: [0.90, 0.80, 0.80], dropAdd: [0.07, 0.05, 0.05],
+    cellA: '#d0643a', cellB: '#d8a414', cellC: '#a8952e', outline: '#1d120d',
+    gapA: '#15224a', gapB: '#2c5896', gapC: '#94c4ee', wall: '#100e24', lip: '#fff3e0',
+    gloss: 1.0, fres: 1.1, shadow: '#5a64a0', shadowMix: 1, shadowAmt: 0.8, shell: 0,
+  },
+  { // rose : liquide rose, encre rouge tachetée, nappes orange, fils blancs
+    base: '#f8a0a8', liqA: '#f27a0c', liqB: '#bd2a0a', covA: 0.20, covB: 0.16, lines: 0.8, mottle: 1,
+    lineCol: '#fff4f8', speck: 0.3, speckCol: '#8a2a22', bubbles: 0.45, ringCol: '#fff4f6',
+    oil: 0.15, dropMul: [0.90, 0.80, 0.84], dropAdd: [0.06, 0.05, 0.07],
+    cellA: '#c8643a', cellB: '#cc9618', cellC: '#9a8a52', outline: '#170d1c',
+    gapA: '#16224a', gapB: '#2d5aa0', gapC: '#a8c4e8', wall: '#121a44', lip: '#8fb4ff',
+    gloss: 1.1, fres: 1.3, shadow: '#6a3236', shadowMix: 0, shadowAmt: 0.55, shell: 0,
+  },
+  { // ambre : huile ambrée, nappes orange, grosses gouttes d'huile floues à bord orange foncé
+    base: '#fcd000', liqA: '#f39a06', liqB: '#c05a04', covA: 0.22, covB: 0.06, lines: 0, mottle: 0,
+    lineCol: '#fff8d0', speck: 0.1, speckCol: '#a03a07', bubbles: 0.15, ringCol: '#fff6c8',
+    oil: 0.7, dropMul: [0.86, 0.48, 0.10], dropAdd: [0, 0, 0],
+    cellA: '#d2600c', cellB: '#f0a00a', cellC: '#a85010', outline: '#140601',
+    gapA: '#1e0b02', gapB: '#3a1c05', gapC: '#5a3a0c', wall: '#1a0902', lip: '#ffb040',
+    gloss: 1.3, fres: 0.8, shadow: '#a8600c', shadowMix: 0, shadowAmt: 0.5, shell: 1,
+  },
+];
+// seuil d'un champ de bruit (fbm) qui couvre une part c de l'écran
+const covTh = c => c <= 0 ? 2.0 : 0.47 + 0.095 * Math.sqrt(2) * erfinv(1 - 2*c);
+function erfinv(x){ const a = 0.147, l = Math.log(1 - x*x), t = 2/(Math.PI*a) + l/2; return Math.sign(x) * Math.sqrt(Math.sqrt(t*t - l/a) - t); }
+
+// ---------------- thèmes ----------------
+// mat : 0 liquide à motifs (la vidéo), 1 eau, 2 métal liquide, 3 miel. bg : 0 décors de la vidéo, 1 lumières floues
+// derrière une vitre, 2 ardoise, 3 marbre clair. Physique : taille, vitesse, hauteur de la calotte (hf) et raideur de
+// son bord (prof), filet (largeur au repos, en plus à pleine vitesse), temps avant sa rupture (tb), longueur de la
+// queue (neck), lenteur de la rupture (slow), fréquence et amortissement du tremblement, élan donné par une fusion
+// (imp), serpentement, gouttelettes posées (par hauteur d'écran au carré) et leur taille, retour au volume de repos,
+// séchage des perles (0 : jamais), flou du fond, longueur de l'ombre, allongement en larme quand elle file,
+// angle de contact (0 : la calotte basse à bord franc de la vidéo ; sinon une calotte sphérique).
+const THEMES = [
+  { mat: 0, bg: 0, size: 1.0, speed: 1.0, hf: 0.32, prof: 1.0, film: [0.08, 0.18], tb: [0.22, 0.40], neck: [0.8, 1.9], slow: 1,
+    wobW: 24, wobZ: 0.22, imp: 45, meander: 1.0, droplets: 0, dropR: [0, 0], regrow: false, relax: 0.35, dryK: 1, lod: 0.7, shLen: 1, tear: 1, cap: 0 },
+  { mat: 1, bg: 1, size: 1.1, speed: 1.1, hf: 0.45, prof: 1.0, film: [0.05, 0.10], tb: [0.10, 0.28], neck: [0.6, 1.5], slow: 0.8,
+    wobW: 28, wobZ: 0.18, imp: 50, meander: 1.7, droplets: 260, dropR: [0.10, 0.55], regrow: true, relax: 0.25, dryK: 1.5, lod: 1.4, shLen: 0, tear: 1, cap: 50 },
+  { mat: 2, bg: 2, size: 0.95, speed: 1.25, hf: 0.85, prof: 0.55, film: [0, 0], tb: [0, 0], neck: [0, 0], slow: 1,
+    wobW: 34, wobZ: 0.10, imp: 70, meander: 0.5, droplets: 28, dropR: [0.15, 0.6], regrow: false, relax: 0.25, dryK: 0, lod: 0.5, shLen: 1.6, tear: 0.45, cap: 88 },
+  { mat: 3, bg: 3, size: 1.15, speed: 0.45, hf: 0.30, prof: 1.0, film: [0.16, 0.20], tb: [2.0, 2.0], neck: [1.2, 3.0], slow: 4,
+    wobW: 11, wobZ: 0.95, imp: 12, meander: 0.4, droplets: 0, dropR: [0, 0], regrow: false, relax: 0.30, dryK: 2, lod: 0.5, shLen: 0.8, tear: 0.8, cap: 42 },
+];
+const theme = () => THEMES[Math.min(Math.max(cfg.theme|0, 0), THEMES.length - 1)];
+// couleurs au choix ; « ma couleur » : la couleur choisie dans les réglages
+const DROP_PALETTES = [null,
+  { cellA: '#2fb5a8', cellB: '#e8d36a', cellC: '#3d7fd1' },    // lagon
+  { cellA: '#ff3d8b', cellB: '#b8f03c', cellC: '#8a5cff' }];   // néon
+const RAIN_PALETTES = [   // ciel en haut, ciel en bas, couleurs des lumières
+  { skyA: '#060a1e', skyB: '#4a2a1c', l: ['#ffb347', '#ff5a4a', '#4fd6e8', '#fff1d0'] },   // ville la nuit
+  { skyA: '#2a1a3d', skyB: '#d9744a', l: ['#ffd27a', '#ff8a5c', '#ffb0c8', '#fff0d0'] },   // coucher de soleil
+  { skyA: '#08140e', skyB: '#22402a', l: ['#d8f07a', '#9fe0a0', '#f6f0c0', '#6ac0a0'] },   // forêt
+  { skyA: '#0a0420', skyB: '#240a3c', l: ['#ff3df0', '#3dd8ff', '#8a5cff', '#ff9a3d'] }];  // néon
+const METALS = [[0.92, 0.94, 0.97], [1.0, 0.80, 0.42], [0.98, 0.62, 0.45]];     // argent, or, cuivre
+const HONEYS = [[0.20, 0.60, 2.2], [0.35, 1.25, 3.6], [0.85, 2.3, 5.0]];         // acacia, ambré, châtaignier (absorption r, v, b)
+const C = v => typeof v === 'string' ? hex(v) : v;
+// teinte décalée, pour tirer une palette de « ma couleur »
+function hueShift(c, dh, ds = 1, dv = 1){
+  const [r, g, b] = c, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = d < 1e-6 ? 0 : mx === r ? ((g - b)/d) % 6 : mx === g ? (b - r)/d + 2 : (r - g)/d + 4;
+  h = ((h/6 + dh) % 1 + 1) % 1;
+  const s = Math.min(1, (mx > 0 ? d/mx : 0)*ds), v = Math.min(1, mx*dv);
+  const f = h*6, k = Math.floor(f), t = f - k, p = v*(1 - s), q = v*(1 - s*t), u = v*(1 - s*(1 - t));
+  return [[v, u, p], [q, v, p], [p, v, u], [p, q, v], [u, p, v], [v, p, q]][k % 6];
+}
+function rainPalette(){
+  const i = cfg.rainColors|0, my = cfg.myColor;
+  if (i === 4) return { skyA: my.map(v => v*0.06), skyB: my.map(v => v*0.30), l: [my, my.map(v => 0.5 + 0.5*v), [1.0, 0.95, 0.85], hueShift(my, 0.5)] };
+  const P = RAIN_PALETTES[i] || RAIN_PALETTES[0];
+  return { skyA: hex(P.skyA), skyB: hex(P.skyB), l: P.l.map(hex) };
+}
+// tout ce qu'il faut au rendu pour le thème et les couleurs choisis
+function look(){
+  const T = theme(), my = cfg.myColor, D0 = DECORS[Math.min(Math.max(cfg.decor|0, 0), DECORS.length - 1)];
+  const L = { decor: D0, cells: [hex(D0.cellA), hex(D0.cellB), hex(D0.cellC)], outline: D0.outline, gapA: D0.gapA, gapB: D0.gapB, gapC: D0.gapC,
+    wall: D0.wall, lip: D0.lip, gloss: D0.gloss, fres: D0.fres, shadow: D0.shadow, shadowMix: D0.shadowMix, shadowAmt: D0.shadowAmt,
+    shell: D0.shell, contact: 0.30, tint: [1, 1, 1], sigma: [0, 0, 0], refr: 0, rain: rainPalette() };
+  if (T.mat === 0) {
+    const pi = cfg.dropColors|0;
+    if (pi === 3) L.cells = [my, hueShift(my, 0.10, 0.85, 1.2), hueShift(my, -0.07, 1.0, 0.75)];
+    else if (DROP_PALETTES[pi]) L.cells = ['cellA', 'cellB', 'cellC'].map(k => hex(DROP_PALETTES[pi][k]));
+    return L;
+  }
+  Object.assign(L, { shell: 0, fres: 1 });
+  if (T.mat === 1) return Object.assign(L, { gloss: 0.6, shadowAmt: 0, contact: 0, refr: 0.9 });
+  if (T.mat === 2) {
+    const mi = cfg.metal|0, tint = mi === 3 ? my.map(v => 0.25 + 0.75*v) : (METALS[mi] || METALS[0]);
+    return Object.assign(L, { gloss: 1.2, shadow: '#030405', shadowMix: 1, shadowAmt: 0.7, contact: 0.45, tint });
+  }
+  const hi = cfg.honey|0, sigma = hi === 3 ? my.map(v => -Math.log(Math.min(Math.max(v, 0.03), 0.97))*1.4) : (HONEYS[hi] || HONEYS[1]);
+  const tint = sigma.map(s => Math.exp(-s*0.5));
+  return Object.assign(L, { gloss: 1.05, shadow: tint.map(v => 0.35 + 0.65*v), shadowMix: 0, shadowAmt: 0.6, contact: 0.12, sigma, tint });
+}
+
+// ---------------- WebGL ----------------
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: OFFLINE, powerPreference: 'high-performance' });
+if (!gl) return;
+gl.getExtension('EXT_color_buffer_float');
+let INTEGRATED = false;
+try {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+  INTEGRATED = /intel|iris|uhd|hd graphics|vega \d+ graphics|radeon\(tm\) graphics|mali|adreno|apple|swiftshader|llvmpipe/i.test(name) && !/\barc\b/i.test(name);
+} catch (e) {}
+
+const VS = `#version 300 es
+layout(location = 0) in vec2 aPos; out vec2 vUv;
+void main(){ vUv = aPos*0.5 + 0.5; gl_Position = vec4(aPos, 0., 1.); }`;
+const HEAD = `#version 300 es
+precision highp float; precision highp int;
+in vec2 vUv; out vec4 o;
+float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+vec2 hash22(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
+float noise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0 - 2.0*f);
+  return mix(mix(hash12(i), hash12(i + vec2(1,0)), u.x), mix(hash12(i + vec2(0,1)), hash12(i + vec2(1,1)), u.x), u.y); }
+float fbm(vec2 p){ float s = 0., a = 0.5; for (int i=0;i<5;i++){ s += a*noise(p); p = mat2(1.6, 1.2, -1.2, 1.6)*p; a *= 0.5; } return s; }
+`;
+
+// --- le décor de la vidéo, immobile : liquide de fond, nappes de liquides posées dessus (liseré clair côté
+// lumière, ombre de l'autre côté), encre tachetée, fils blancs, points sombres, bulles, gouttes d'huile floues ---
+const BG = HEAD + `
+uniform float uA, uSeed, uAA, uType, uGlare;
+uniform vec3 uBase, uLiqA, uLiqB, uLineCol, uSpeckCol, uRingCol, uDropMul, uDropAdd;
+uniform vec3 uSkyA, uSkyB, uL1, uL2, uL3, uL4;   // pluie : ciel en haut et en bas, couleurs des lumières
+uniform vec4 uTh;    // seuils des liquides A et B, fils blancs, encre tachetée
+uniform vec4 uAmt;   // points sombres, bulles, gouttes d'huile
+const vec2 LXY = vec2(0.5369, 0.8437);   // lumière en haut à droite
+const float SC = 1.2;
+// bruit plus doux (3 octaves) : des formes de liquide arrondies, pas des côtes découpées
+float fbm3(vec2 p){ float s = 0., a = 0.5; for (int i=0;i<3;i++){ s += a*noise(p); p = mat2(1.6, 1.2, -1.2, 1.6)*p; a *= 0.5; } return s/0.875; }
+float field(vec2 p, float s){
+  vec2 q = p + vec2(s*17.13, -s*9.71);
+  q += 0.95*vec2(fbm3(q*0.5 + 3.1), fbm3(q*0.5 + 7.9));   // deux déformations : formes qui coulent, comme des encres
+  q += 0.45*vec2(fbm3(q*1.1 + 1.3), fbm3(q*1.1 + 5.7));
+  return fbm3(q*0.62);
+}
+// distance signée au bord d'une nappe (hauteurs d'écran, > 0 dedans) et normale sortante
+vec3 edgeOf(vec2 p, float s, float th){
+  const float e = 0.006;
+  float f = field(p, s);
+  vec2 g = vec2(field(p + vec2(e, 0.), s) - f, field(p + vec2(0., e), s) - f) / e;
+  float gl = max(length(g), 1e-3);
+  return vec3((f - th)/gl/SC, -g/gl);
+}
+vec3 layerOver(vec3 col, vec3 lc, vec3 E){
+  float inside = smoothstep(-uAA, uAA, E.x);
+  float facing = dot(E.yz, LXY);
+  // ombre portée par la nappe sur le liquide d'en dessous, du côté opposé à la lumière
+  float sh = (1.0 - smoothstep(0.0, 0.03, -E.x)) * smoothstep(-0.1, 0.7, -facing) * (1.0 - inside);
+  col *= 1.0 - 0.30*sh;
+  col = mix(col, lc * (1.07 - 0.11*smoothstep(0.0, 0.10, E.x)), inside);
+  // la nappe est épaisse : son bord est bombé (ménisque). Éclairé de haut à droite, il s'assombrit côté ombre,
+  // s'éclaircit côté lumière, et la fenêtre du studio s'y reflète en une bande brillante
+  float t = clamp(E.x/0.035, 0.0, 1.0);
+  vec3 n = normalize(vec3(E.yz*0.8*(1.0 - t), 1.0));
+  float dif = dot(n, normalize(vec3(LXY*0.55, 0.85))) / 0.85;
+  col = mix(col, col*(0.70 + 0.30*dif), inside);
+  vec3 r = reflect(vec3(0., 0., -1.), n);
+  float sb = smoothstep(0.20, 0.06, length((r.xy - vec2(0.30, 0.48))*vec2(1.0, 1.7)));
+  col = mix(col, vec3(1.0, 0.99, 0.97), sb * inside * 0.45);
+  float hl = exp(-pow((E.x - 0.0026)/0.0016, 2.0)) * smoothstep(0.05, 0.8, facing);
+  return mix(col, vec3(0.92, 0.96, 1.0), hl * 0.35);
+}
+vec3 videoDecor(vec2 s, vec2 p){
+  vec3 col = uBase * (0.97 + 0.16*(fbm(p*0.45 + uSeed*3.0) - 0.47));
+  if (uTh.x < 1.5) col = layerOver(col, uLiqA * (0.95 + 0.1*fbm(p*2.5 + 5.0)), edgeOf(p, uSeed + 1.0, uTh.x));
+  float inB = 0.0;
+  if (uTh.y < 1.5) {
+    vec3 cb = uLiqB * mix(1.0, 0.70 + 0.55*smoothstep(0.38, 0.72, fbm(p*7.0 + 2.0)), uTh.w);
+    vec3 EB = edgeOf(p, uSeed + 2.0, uTh.y);
+    inB = smoothstep(-uAA, uAA, EB.x);
+    col = layerOver(col, cb, EB);
+  }
+  // fils de peinture blanche, épais et doux, qui serpentent dans les nappes
+  if (uTh.z > 0.0) {
+    vec3 E = edgeOf(p*1.2, uSeed + 3.0, 0.5);
+    float w = 0.0035 + 0.003*fbm(p*1.7 + 4.0);
+    float ln = exp(-pow(E.x/w, 2.0)) * smoothstep(0.45, 0.70, fbm(p*0.6 + 11.0)) * uTh.z;
+    col = mix(col, uLineCol, ln*0.75);
+  }
+  // points sombres en suspension
+  if (uAmt.x > 0.0) {
+    vec2 q = s / 0.022, c = floor(q);
+    if (hash12(c*1.7 + uSeed) < uAmt.x*0.35*(0.2 + 0.8*inB)) {
+      vec2 ctr = c + 0.25 + 0.5*hash22(c + uSeed*3.1);
+      float r = 0.07 + 0.16*hash12(c + 9.0);
+      col = mix(col, uSpeckCol, smoothstep(r, r*0.55, length(q - ctr)) * 0.85);
+    }
+  }
+  // gouttes d'huile, grosses et floues (hors du plan net)
+  if (uAmt.z > 0.0) {
+    vec2 q = s / 0.42, c = floor(q);
+    for (int j=-1;j<=1;j++) for (int i=-1;i<=1;i++){
+      vec2 cc = c + vec2(float(i), float(j));
+      if (hash12(cc*2.3 + uSeed + 5.0) > uAmt.z*0.55) continue;
+      vec2 ctr = cc + 0.2 + 0.6*hash22(cc + uSeed + 1.7);
+      float r = 0.16 + 0.22*hash12(cc + 4.4);
+      vec2 dq = (q - ctr)/r; float d = length(dq);
+      if (d > 1.05) continue;
+      float inside = smoothstep(1.02, 0.90, d);
+      vec3 dc = col*1.05 + uDropAdd*0.35;
+      dc = mix(dc, col*uDropMul + uDropAdd, smoothstep(0.55, 0.96, d) * 0.9);
+      dc += vec3(1.0, 0.97, 0.9) * exp(-dot(dq - vec2(0.38, 0.45), dq - vec2(0.38, 0.45))/0.012) * 0.55;
+      col = mix(col, dc, inside);
+    }
+  }
+  // petites bulles prises dans le liquide : des lentilles (bord sombre côté ombre, croissant clair côté
+  // lumière, petit reflet net), pas des cercles dessinés
+  if (uAmt.y > 0.0) {
+    vec2 q = s / 0.13, c = floor(q);
+    if (hash12(c*1.3 + uSeed + 2.0) < uAmt.y*0.4) {
+      vec2 ctr = c + 0.3 + 0.4*hash22(c + uSeed*1.9);
+      float r = 0.06 + 0.14*hash12(c + 2.7);
+      vec2 dq = (q - ctr)/r; float d = length(dq);
+      if (d < 1.3) {
+        float inside = smoothstep(1.0, 0.93, d);
+        float facing = dot(dq/max(d, 1e-3), LXY);
+        float rim = smoothstep(0.62, 0.98, d);
+        vec3 bc = col * (1.03 + 0.05*(1.0 - d*d));
+        bc = mix(bc, col*0.72, rim*smoothstep(0.3, -0.9, facing)*0.75);
+        bc = mix(bc, mix(col, uRingCol, 0.7), rim*smoothstep(-0.1, 0.9, facing)*0.5);
+        bc += vec3(1.0) * exp(-dot(dq - vec2(0.30, 0.44), dq - vec2(0.30, 0.44))/0.008) * 0.5;
+        col *= 1.0 - 0.10*smoothstep(1.25, 1.0, length(dq + vec2(0.10, 0.14))) * (1.0 - inside);
+        col = mix(col, bc, inside);
+      }
+    }
+  }
+  return col;
+}
+// pluie : la nuit derrière la vitre, des lumières hors de la mise au point (disques de bokeh au bord un peu plus
+// clair), plus nombreuses en bas ; dans les gouttes, on les verra nettes et renversées
+vec3 bokeh(vec2 s, float cell, float rMin, float rMax, float pTop, float pLow, float seed, float soft, float amp){
+  vec3 acc = vec3(0.0);
+  vec2 q = s / cell, c = floor(q);
+  for (int j=-1;j<=1;j++) for (int i=-1;i<=1;i++){
+    vec2 cc = c + vec2(float(i), float(j));
+    vec2 ctr = cc + hash22(cc*1.13 + seed);
+    float low = 1.0 - smoothstep(0.15, 0.85, ctr.y*cell);
+    if (hash12(cc*1.37 + seed) > mix(pTop, pLow, low)) continue;
+    float r = (rMin + (rMax - rMin)*hash12(cc + seed + 4.7)) / cell;
+    float d = length(q - ctr);
+    if (d > r) continue;
+    float disc = smoothstep(r, r*(1.0 - soft), d);
+    float ring = smoothstep(r*0.55, r*0.97, d);
+    float pick = hash12(cc + seed + 8.3);
+    vec3 lc = pick < 0.38 ? uL1 : (pick < 0.62 ? uL2 : (pick < 0.84 ? uL3 : uL4));
+    acc += lc * disc * (0.75 + 0.35*ring) * (0.35 + 0.65*hash12(cc + seed + 2.2)) * amp;
+  }
+  return acc;
+}
+vec3 rainScene(vec2 s, vec2 p){
+  // le ciel de nuit, et en bas la lueur chaude de la ville
+  vec3 col = mix(uSkyB, uSkyA, smoothstep(0.0, 0.85, s.y));
+  col *= 0.72 + 0.56*fbm(p*0.55 + uSeed);
+  // lumières hors de la mise au point : quelques grosses (proches), des moyennes, beaucoup de petites au loin,
+  // presque toutes dans le bas de l'image
+  col += bokeh(s, 0.30, 0.070, 0.125, 0.08, 0.65, uSeed + 1.0, 0.07, 0.26);
+  col += bokeh(s, 0.12, 0.024, 0.048, 0.06, 0.75, uSeed + 2.0, 0.10, 0.48);
+  col += bokeh(s, 0.05, 0.006, 0.013, 0.03, 0.45, uSeed + 3.0, 0.30, 0.60);
+  return col;
+}
+// mercure : une ardoise sombre, à peine striée
+vec3 slateScene(vec2 s, vec2 p){
+  vec3 col = vec3(0.105, 0.110, 0.120) * (0.80 + 0.32*fbm(p*0.9 + uSeed));
+  col *= 0.93 + 0.12*fbm(vec2(p.x*0.5, p.y*7.0) + 5.0);
+  col *= 0.95 + 0.08*noise(p*90.0);
+  return col;
+}
+// miel : un marbre clair veiné de gris, avec un peu d'or
+vec3 marbleScene(vec2 s, vec2 p){
+  vec2 q = p*0.8;
+  float t = fbm(q*1.2 + uSeed)*3.2 + fbm(q*3.1 + 7.0)*1.1;
+  float v = abs(sin((q.x*1.5 + q.y*0.8 + t)*3.14159));
+  vec3 col = vec3(0.95, 0.93, 0.895) * (0.96 + 0.06*fbm(p*2.2 + 9.0));
+  col = mix(col, vec3(0.74, 0.73, 0.72), (1.0 - smoothstep(0.0, 0.32, v))*0.30);
+  col = mix(col, vec3(0.52, 0.51, 0.52), (1.0 - smoothstep(0.0, 0.07, v))*0.50*smoothstep(0.30, 0.6, fbm(q*0.9 + 3.0)));
+  float g = abs(sin((q.x*0.6 - q.y*1.2 + t*0.7 + 1.7)*3.14159));
+  col = mix(col, vec3(0.80, 0.66, 0.42), (1.0 - smoothstep(0.0, 0.05, g))*0.35*smoothstep(0.45, 0.7, fbm(q*0.7 + 2.0)));
+  return col;
+}
+void main(){
+  vec2 s = vec2(vUv.x*uA, vUv.y), p = s * SC;
+  vec3 col = uType < 0.5 ? videoDecor(s, p) : (uType < 1.5 ? rainScene(s, p) : (uType < 2.5 ? slateScene(s, p) : marbleScene(s, p)));
+  // reflet du studio sur le liquide (ou la pierre) du fond : une grande fenêtre en haut à droite, que les
+  // ondulations douces de la surface cassent en plaques claires
+  if (uGlare > 0.0) {
+    const float e = 0.06;
+    vec2 g = vec2(fbm3(p*0.9 + vec2(21.0 + e, 0.)) - fbm3(p*0.9 + vec2(21.0 - e, 0.)),
+                  fbm3(p*0.9 + vec2(21.0, e)) - fbm3(p*0.9 + vec2(21.0, -e))) / (2.0*e);
+    vec2 rxy = (vUv - 0.5)*vec2(uA, 1.0)*0.55 + g*0.12;
+    float glare = smoothstep(0.34, 0.04, length((rxy - vec2(0.42, 0.30))*vec2(0.8, 1.3)));
+    col = mix(col, vec3(1.0, 0.985, 0.96), glare*uGlare);
+  }
+  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+// --- la goutte, son cou, le filet qu'elle laisse et les perles : chaque morceau ajoute une bosse lisse ;
+// leur somme seuillée fond tout en un seul liquide. Couleur : motif de vers, prémultiplié par la bosse ---
+const DROP_VS = `#version 300 es
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec4 iA;   // centre, rayon, épaisseur
+layout(location = 2) in vec4 iB;   // centre du motif, origine du motif (texels)
+layout(location = 3) in vec4 iC;   // direction, échelle du motif le long / en travers
+layout(location = 4) in vec4 iD;   // rayon du dôme, poids, étirement, sorte (0 goutte, 1 filet, 2 perle)
+uniform float uA, uKR;
+out vec2 vP; flat out vec4 vA, vB, vC, vD;
+void main(){
+  // la tête déformée et les perles allongées débordent de leur cercle : carré agrandi d'autant
+  float k = iD.w, grow = k < 0.5 ? 1.8 : (k > 1.5 && k < 2.5 ? max(1.0, iD.z) : 1.0);
+  vec2 p = iA.xy + aCorner * iA.z * uKR * grow;
+  vP = p; vA = iA; vB = iB; vC = iC; vD = iD;
+  gl_Position = vec4(p.x/uA*2.0 - 1.0, p.y*2.0 - 1.0, 0., 1.);
+}`;
+const DROP_FS = `#version 300 es
+precision highp float;
+in vec2 vP; flat in vec4 vA, vB, vC, vD;
+layout(location = 0) out vec4 o0;   // somme de : hauteur, bosse, relief des vers, opacité
+layout(location = 1) out vec4 o1;   // couleur prémultipliée
+uniform sampler2D uPat; uniform float uKR, uPatN, uDome, uWormW, uMat; uniform vec4 uWob, uDef; uniform vec3 uTint;
+uniform vec3 uCell[3]; uniform vec3 uOutline, uGapA, uGapB, uGapC;
+vec3 family(float g, float shade){
+  float fam = g*2.0;
+  return (fam < 0.5 ? uCell[0] : (fam < 1.5 ? uCell[1] : uCell[2])) * (0.90 + 0.20*shade);
+}
+// forme de la goutte : étirée du côté uDef.xy (vers l'arrière quand elle file, vers la souris quand on la
+// retient, vers l'avant quand elle freine), plus étroite d'autant
+vec2 deform(vec2 d){
+  vec2 u = uDef.xy, w = vec2(-u.y, u.x);
+  float p = dot(d, u), q = dot(d, w), e = uDef.z;
+  p /= p > 0.0 ? 1.0 + e : 1.0 + 0.2*e;
+  q *= 1.0 + 0.42*e;
+  return p*u + q*w;
+}
+// le motif en un point : ver (couleur de sa famille, bombé comme un boudin) ou sillon (contour noir,
+// bleu nuit, filet bleu-cyan du liquide qui remonte contre les vers)
+vec3 patColor(vec4 pt, float px, out float bump){
+  float sd = pt.r*16.0 - 8.0 + uWormW;
+  float cov = smoothstep(-0.5*px - 0.2, 0.5*px + 0.2, sd);
+  vec3 worm = family(pt.g, pt.b) * (0.80 + 0.20*smoothstep(0.0, 2.5, sd));
+  float dl = -sd;
+  vec3 gap = mix(uOutline, uGapA, smoothstep(0.35 + 0.4*px, 1.0 + 0.6*px, dl));
+  gap = mix(gap, uGapB, smoothstep(1.6, 3.2, dl) * 0.8);
+  gap += uGapC * exp(-pow((dl - 1.15)/0.35, 2.0)) * 0.35;
+  bump = sqrt(clamp((sd + 0.9)/4.2, 0.0, 1.0));
+  return mix(gap, worm, cov);
+}
+void main(){
+  // coordonnées du motif (calculées avant tout rejet de pixel : les dérivées doivent rester valides)
+  float kind = vD.w;   // 0 goutte, 1 filet, 2 perle, 3 cou
+  bool head = kind < 0.5 || kind > 2.5;
+  vec2 rel = vP - vB.xy, dir = vC.xy, per = vec2(-dir.y, dir.x);
+  if (head) rel = deform(rel);                    // le motif suit la déformation du liquide
+  float a = dot(rel, dir), b = dot(rel, per);
+  vec2 uv;
+  if (head) {
+    float Rd = vD.x, a0 = -0.2*Rd;
+    if (a < a0) a = a0 + (a - a0)*vD.z;          // l'arrière : le motif s'allonge dans le sens de la course
+    float q2 = min((a*a + b*b)/(Rd*Rd), 1.2);
+    float f = 1.0 + uDome*q2*q2;                // il ne se resserre qu'au bord
+    uv = vB.zw + (a*dir + b*per)*f*vC.z;        // motif fixe dans le monde : il ne tourne pas avec la goutte
+  } else uv = vB.zw + vec2(a*vC.z, b*vC.w);     // filet : vers étirés en traits le long du chemin
+  float px = max(length(fwidth(uv)), 0.05);
+  vec4 pt = texture(uPat, uv / uPatN);
+  vec2 d = vP - vA.xy;
+  float rr = vA.z;
+  if (kind < 0.5) {
+    d = deform(d);
+    // la ligne de contact n'est pas un cercle parfait : elle s'accroche aux défauts du support
+    float th = atan(d.y, d.x);
+    rr *= 1.0 + 0.030*sin(2.0*th + uWob.x) + 0.022*sin(3.0*th + uWob.y) + 0.010*sin(5.0*th + uWob.z);
+  } else if (kind > 1.5 && kind < 2.5) {
+    d = vec2(dot(d, dir) / vD.z, dot(d, per));    // perle qui vient de se détacher : encore allongée
+  }
+  float e = 1.0 - dot(d, d) / (rr*rr*uKR*uKR);
+  if (e <= 0.0) discard;
+  float k = e*e*vD.y;
+  vec3 alb; float bump, opq = 1.0;
+  if (kind > 1.5 && kind < 2.5) {
+    // perle : une petite goutte d'une seule couleur, celle du trait du filet dont elle est née
+    vec4 pc = texture(uPat, vB.zw / uPatN);
+    float sdc = pc.r*16.0 - 8.0 + uWormW;
+    alb = sdc > 0.0 ? family(pc.g, pc.b) : mix(uGapA, uGapB, 0.5);
+    bump = 0.6;
+  } else {
+    alb = patColor(pt, px, bump);
+    if (kind > 0.5 && kind < 1.5) opq = 0.85;     // filet : mince, on devine le décor à travers
+  }
+  if (uMat > 0.5) { alb = uTint; bump = 0.5; opq = 1.0; }   // eau, métal, miel : un liquide sans motif
+  o0 = vec4(k*vA.z*vA.w, k, k*bump, k*opq);
+  o1 = vec4(k*alb, 0.);
+}`;
+
+// --- ombre portée : grande et douce, décalée en bas à gauche, plus longue pour ce qui est épais ---
+const SH_VS = `#version 300 es
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec4 iA;
+layout(location = 4) in vec4 iD;
+uniform float uA; uniform vec2 uOff; uniform float uR0;
+out vec2 vC; flat out float vW;
+void main(){
+  float hgt = iA.z * iA.w;
+  float s = iA.z*1.12 + 0.14*uR0*min(hgt/uR0, 1.2) + 0.0012;
+  vec2 p = iA.xy + uOff * min(hgt/uR0, 1.3) + aCorner * s;
+  vC = aCorner; vW = iD.y * min(hgt/uR0, 1.0);
+  gl_Position = vec4(p.x/uA*2.0 - 1.0, p.y*2.0 - 1.0, 0., 1.);
+}`;
+const SH_FS = `#version 300 es
+precision highp float;
+in vec2 vC; flat in float vW; out vec4 o;
+void main(){ float e = 1.0 - dot(vC, vC); if (e <= 0.0) discard; o = vec4(e*e*vW, 0., 0., 0.); }`;
+
+// --- image finale : le décor (un peu flou : la goutte est le sujet net), l'ombre courte et le contact sombre,
+// puis le liquide selon sa matière : à motifs (la vidéo), eau, métal liquide ou miel ---
+const COMP = HEAD + `
+uniform sampler2D uBg, uL0, uL1, uSh;
+uniform vec2 uTexel; uniform float uA, uTime, uR0, uBgLod, uBumpK;
+uniform vec3 uWall, uLip, uShadowCol, uTint, uSigma;
+uniform float uGloss, uFres, uShadowAmt, uShadowMix, uShell, uMat, uHF, uProf, uRefr, uContact, uCap, uCapA, uCapB;
+const float TAU = 0.31;
+const vec3 LDIR = normalize(vec3(0.35, 0.55, 0.75));
+const vec2 LXY = vec2(0.5369, 0.8437);
+// la fenêtre du studio (en haut à droite) vue dans le liquide : nette, et son halo
+float softbox(vec3 r){ vec2 a = r.xy - vec2(0.30, 0.48);
+  return smoothstep(0.16, 0.10, abs(a.x)) * smoothstep(0.075, 0.035, abs(a.y)); }
+float softboxWide(vec3 r){ vec2 a = r.xy - vec2(0.30, 0.42);
+  return smoothstep(0.30, 0.16, abs(a.x)) * smoothstep(0.20, 0.10, abs(a.y)); }
+// ce que reflète le liquide : le studio bleuté au-dessus, plus clair côté lumière ; vers l'horizon, le décor
+// qui entoure la goutte (flou)
+vec3 env(vec3 r){
+  vec3 around = textureLod(uBg, vUv + r.xy*vec2(1.0/uA, 1.0)*0.05, 4.5).rgb;
+  float side = clamp(dot(normalize(r.xy + 1e-5), LXY)*0.5 + 0.5, 0., 1.);
+  vec3 studio = mix(vec3(0.10, 0.20, 0.40), vec3(0.36, 0.78, 1.0), side*side);
+  return mix(around*0.95, studio, smoothstep(0.10, 0.65, r.z));
+}
+// ce que reflète un miroir bombé posé sur le support : au sommet le plafond sombre du studio, plus bas les murs,
+// clairs côté fenêtre, une ligne d'horizon claire, et tout au bord le support lui-même, assombri par la goutte
+vec3 envMetal(vec3 r){
+  // le studio : plafond clair, murs plus clairs côté fenêtre, ligne d'horizon claire, et tout en bas le support
+  vec3 ground = textureLod(uBg, vUv + r.xy*vec2(1.0/uA, 1.0)*0.06, 3.0).rgb * 0.7;
+  float side = clamp(dot(normalize(r.xy + 1e-5), LXY)*0.5 + 0.5, 0., 1.);
+  vec3 wall = mix(vec3(0.15, 0.16, 0.18), vec3(0.62, 0.64, 0.67), smoothstep(0.1, 0.9, side));
+  vec3 sky = mix(wall, vec3(0.80, 0.81, 0.83), smoothstep(0.45, 0.98, r.z));
+  vec3 c = mix(ground, sky, smoothstep(-0.04, 0.06, r.z));
+  return c + vec3(1.0) * exp(-pow((r.z - 0.04)/0.035, 2.0)) * (0.15 + 0.55*side);
+}
+// hauteur du liquide. Vidéo : une calotte basse, pente franche au bord, dessus arrondi. Eau, mercure, miel :
+// une calotte sphérique d'angle de contact donné (rho : distance au centre rapportée au rayon, tirée du champ)
+float hgt(vec4 t){
+  float rr = t.r / max(t.g, 1e-4);
+  if (uCap > 0.5) {
+    float rho2 = clamp((1.0 - sqrt(max(t.g, 0.0)))*2.25, 0.0, 1.0);
+    return rr * max(sqrt(max(uCapA*uCapA - rho2, 0.0)) - uCapB, 0.0);
+  }
+  float x = clamp((t.g - TAU)/(1.0 - TAU), 0., 1.);
+  return rr * uHF * pow(max(1.0 - (1.0 - x)*(1.0 - x), 1e-6), uProf);
+}
+float bmp(vec4 t){ return t.b / max(t.g, 1e-4); }
+void main(){
+  vec4 t = texture(uL0, vUv);
+  vec4 tr = texture(uL0, vUv + vec2(uTexel.x, 0.)), tl = texture(uL0, vUv - vec2(uTexel.x, 0.));
+  vec4 tu = texture(uL0, vUv + vec2(0., uTexel.y)), td = texture(uL0, vUv - vec2(0., uTexel.y));
+  float G = t.g;
+  vec3 bg = textureLod(uBg, vUv, uBgLod).rgb;
+
+  // ombre du liquide sur le décor, courte : il est posé, il ne flotte pas
+  float sh = 1.0 - exp(-texture(uSh, vUv).r * 2.2);
+  bg = mix(bg * mix(vec3(1.0), uShadowCol, sh*uShadowAmt), mix(bg, uShadowCol, sh*uShadowAmt), uShadowMix);
+  // contact : le support s'assombrit tout contre la ligne de contact
+  bg *= 1.0 - uContact*smoothstep(TAU*0.30, TAU, G);
+
+  vec3 col = bg;
+  if (G > TAU*0.6) {
+    float h0 = hgt(t), hr = hgt(tr), hl = hgt(tl), hu = hgt(tu), hd = hgt(td);
+    vec2 gh = vec2(hr - hl, hu - hd) / (2.0*vec2(uTexel.x*uA, uTexel.y));
+    vec2 gG = vec2(tr.g - tl.g, tu.g - td.g) * 0.5;               // par pixel
+    float edgePx = (G - TAU) / max(length(gG), 1e-4);             // distance au bord, en pixels
+    vec2 nOut = -gG / max(length(gG), 1e-5);
+    float aw = max(fwidth(G), 1e-4);
+    float m = smoothstep(TAU - aw, TAU + aw, G);
+    float x = clamp((G - TAU)/(1.0 - TAU), 0., 1.);
+    vec3 alb = texture(uL1, vUv).rgb / max(G, 1e-4);
+    float opq = t.a / max(G, 1e-4);                               // 1 goutte et perles, 0.85 filet
+    float inner = smoothstep(1.0, 3.5, edgePx);
+    vec3 nd = normalize(vec3(-gh, 1.0)), n = nd;
+    if (uMat < 0.5) {
+      // la calotte, plus le relief de chaque ver (un boudin arrondi, mouillé)
+      vec2 gb = vec2(bmp(tr) - bmp(tl), bmp(tu) - bmp(td)) * 0.5;   // par pixel
+      n = normalize(vec3(-gh - gb*uBumpK*inner, 1.0));
+    }
+    vec3 r = reflect(vec3(0., 0., -1.), n), rd = reflect(vec3(0., 0., -1.), nd);
+    // liseré clair au contact, côté lumière (ménisque qui accroche la lumière)
+    float lip = exp(-pow((edgePx - 1.3)/1.0, 2.0)) * clamp(dot(nOut, LXY)*1.2 + 0.2, 0., 1.);
+    vec3 c;
+    if (uMat < 0.5) {
+      // liquide à motifs, éclairé de haut à droite
+      float dif = clamp(dot(n, LDIR), 0., 1.) / LDIR.z;
+      c = alb * (0.64 + 0.38*dif);
+      // bord : un liseré sombre, le liquide bleu nuit qui affleure au contact (comme dans la vidéo)
+      c = mix(c, uWall, (1.0 - smoothstep(0.4, 2.4, edgePx)) * 0.55);
+      // côté opposé à la lumière, la pente du bord s'assombrit un peu
+      float away = clamp(-dot(nd.xy, LXY) / 0.6, 0., 1.);
+      c *= 1.0 - 0.25*away;
+      // reflets : le studio et le décor (Fresnel), la fenêtre nette sur chaque ver, son halo sur la calotte
+      float F = (0.04 + 0.96*pow(1.0 - clamp(n.z, 0., 1.), 3.5)) * uFres;
+      c = mix(c, env(r), clamp(F, 0., 0.7) * (0.4 + 0.6*inner));
+      c += vec3(1.0, 0.99, 0.96) * (softbox(r)*1.15 + softboxWide(r)*0.20 + softboxWide(rd)*0.22) * uGloss;
+      c += mix(uLip, vec3(0.70, 0.90, 1.0), 0.5) * lip * 0.45;
+      // huile ambrée : le motif est vu à travers une huile brune, plus épaisse au milieu
+      if (uShell > 0.01) {
+        c *= mix(vec3(1.0), vec3(0.80, 0.55, 0.25), uShell*(0.45 + 0.4*x));
+        c += vec3(1.0, 0.85, 0.55) * softboxWide(r) * uShell * 0.15;
+      }
+      // le filet est mince : on devine le décor à travers, teinté par le liquide, surtout sur ses bords
+      float opa = mix(0.45 + 0.55*smoothstep(0.0, 0.55, x), 1.0, smoothstep(0.88, 0.99, opq));
+      vec3 thru = textureLod(uBg, vUv - n.xy*0.004, uBgLod).rgb;
+      vec3 film = thru * mix(vec3(1.0), alb*1.3, 0.55) + vec3(1.0, 0.99, 0.96)*softbox(r)*uGloss;
+      c = mix(film, c, opa);
+    } else if (uMat < 1.5) {
+      // eau : chaque goutte est une lentille. Un rayon qui la traverse sort par sa face bombée, dévié selon la loi
+      // de Snell : on y voit la scène de derrière nette, réduite et renversée (flou réglé sur la réduction : une
+      // gouttelette minuscule n'en montre que la couleur moyenne). Là où la face est trop pentue (plus de 48°),
+      // le rayon est réfléchi à l'intérieur (réflexion totale) : un liseré sombre au bord. Reflet net de la fenêtre.
+      float H = 1.0/uTexel.y;
+      float sa = length(n.xy), sb = min(sa*1.33, 1.0);
+      float dev = asin(sb) - asin(min(sa, 1.0));
+      vec2 off = -n.xy/max(sa, 1e-5) * dev * uRefr;
+      float curv = max(abs(hr + hl - 2.0*h0), abs(hu + hd - 2.0*h0));   // variation de la pente d'un pixel à l'autre
+      float lod = clamp(log2(max(1.0, uRefr*0.4*curv*H*H*0.5 + 0.5)), 0.0, 2.0);
+      vec3 thru = textureLod(uBg, vUv + off*vec2(1.0/uA, 1.0), lod).rgb * 1.25;
+      // (seulement près du bord extérieur : là où une petite goutte se fond dans la grande, pas de liseré)
+      float tir = smoothstep(0.68, 0.76, sa) * (1.0 - smoothstep(3.0, 8.0, edgePx));
+      vec3 refl = textureLod(uBg, vUv + r.xy*vec2(1.0/uA, 1.0)*0.15, 3.5).rgb;
+      float F = 0.02 + 0.98*pow(1.0 - clamp(n.z, 0., 1.), 5.0);
+      c = mix(thru, refl, clamp(F, 0., 0.35));
+      c = mix(c, refl*0.30, tir*0.85);
+      c += vec3(1.0, 0.99, 0.96) * (softbox(r)*1.2 + softboxWide(r)*0.08) * uGloss;
+      c += vec3(0.85, 0.92, 1.0) * lip * 0.22;
+    } else if (uMat < 2.5) {
+      // métal liquide : un miroir bombé, teinté (argent, or, cuivre)
+      float F = 0.78 + 0.22*pow(1.0 - clamp(n.z, 0., 1.), 3.0);
+      c = envMetal(r) * uTint * F;
+      c += mix(vec3(1.0), uTint, 0.3) * (softbox(r)*1.5 + softboxWide(r)*0.25) * uGloss;
+      // tout au bord, presque vertical, il ne renvoie que le sombre du support
+      c *= 1.0 - 0.35*(1.0 - smoothstep(0.5, 2.5, edgePx));
+    } else {
+      // miel : le support vu à travers un miel épais (absorption de Beer-Lambert : plus foncé là où il est
+      // plus épais), la lumière que le dôme concentre du côté opposé à la fenêtre, des reflets nets
+      float th = clamp(h0/(uR0*uHF), 0.0, 1.5);
+      vec3 under = textureLod(uBg, vUv - n.xy*vec2(1.0/uA, 1.0)*0.012*(0.3 + th), 0.5).rgb;
+      c = under * exp(-uSigma*(0.18 + 1.5*th));
+      float cst = smoothstep(0.05, 0.40, dot(-nd.xy, LXY)) * smoothstep(0.15, 0.6, th);
+      c += exp(-uSigma*0.4) * cst * 0.35;
+      c += uTint * 0.10 * (1.0 - smoothstep(0.0, 0.6, th));
+      float F = 0.03 + 0.97*pow(1.0 - clamp(n.z, 0., 1.), 4.0);
+      c = mix(c, env(r)*0.9, clamp(F, 0., 0.45));
+      c += vec3(1.0, 0.98, 0.94) * (softbox(r)*1.3 + softboxWide(r)*0.18 + softboxWide(rd)*0.10) * uGloss;
+      c += mix(uTint, vec3(1.0), 0.5) * lip * 0.30;
+    }
+    col = mix(bg, c, m);
+  }
+  // éclairage du studio : un peu plus clair en haut à droite, vignettage doux
+  col *= 0.94 + 0.11*smoothstep(-0.6, 0.7, dot(vUv - 0.5, vec2(0.55, 0.83)) * 1.6);
+  col *= 1.0 - 0.18*smoothstep(0.55, 1.2, length((vUv - 0.5)*vec2(uA, 1.0)));
+  col += (hash12(gl_FragCoord.xy + fract(uTime)*97.0) - 0.5) / 255.0;
+  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+function shader(type, src){
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s) + '\n' + src.split('\n').map((l, i) => (i+1) + ': ' + l).join('\n').slice(0, 4000));
+  return s;
+}
+function program(fs, vs = VS){
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(p));
+  const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i=0;i<n;i++){ const info = gl.getActiveUniform(p, i); u[info.name.replace('[0]', '')] = gl.getUniformLocation(p, info.name); }
+  return { p, u };
+}
+const P = { bg: program(BG), comp: program(COMP), drop: program(DROP_FS, DROP_VS), sh: program(SH_FS, SH_VS) };
+
+// triangle plein écran
+const fsVao = gl.createVertexArray(); gl.bindVertexArray(fsVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+// morceaux de liquide dessinés en carrés instanciés (4 vec4 par morceau)
+const MAXI = 2600;
+const inst = new Float32Array(MAXI*16);
+const dropVao = gl.createVertexArray(); gl.bindVertexArray(dropVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const instBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+gl.bufferData(gl.ARRAY_BUFFER, inst.byteLength, gl.DYNAMIC_DRAW);
+for (let i=0;i<4;i++){ gl.enableVertexAttribArray(1+i); gl.vertexAttribPointer(1+i, 4, gl.FLOAT, false, 64, 16*i); gl.vertexAttribDivisor(1+i, 1); }
+gl.bindVertexArray(null);
+
+function texture(w, h, internal, format, type, minFilter){
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter || gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+function target(w, h, internal, format, type, minFilter, n = 1){
+  const texs = [], fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  for (let i=0;i<n;i++){ texs.push(texture(w, h, internal, format, type, minFilter)); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, texs[i], 0); }
+  if (n > 1) gl.drawBuffers(texs.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
+  return { tex: texs[0], texs, fbo, w, h };
+}
+function free(t){ if (t) { t.texs.forEach(x => gl.deleteTexture(x)); gl.deleteFramebuffer(t.fbo); } }
+let unit = 0;
+function bindTex(loc, tx){ gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tx); gl.uniform1i(loc, unit); unit++; }
+
+// motif de vers (réaction-diffusion de Gray-Scott calculée à l'avance, une couleur par ver) :
+// r = distance signée au bord du ver (texels), g = famille de couleur, b = nuance du ver
+const PAT_N = 256;
+const patTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, patTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([200, 0, 128, 255]));
+let patReady = false;
+{
+  const im = new Image();
+  im.onload = () => {
+    gl.bindTexture(gl.TEXTURE_2D, patTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    patReady = true;
+    try { const cv = document.createElement('canvas'); cv.width = cv.height = PAT_N; const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0); patData = cx.getImageData(0, 0, PAT_N, PAT_N).data; } catch (e) {}
+  };
+  im.src = 'data:image/png;base64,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';
+}
+
+// ---------------- taille, textures ----------------
+let W = 1, H = 1, aspect = 1, liq, shT, bgT, bgDirty = true;
+let autoScale = INTEGRATED ? 0.8 : 1.0;
+function qualityScale(){ return cfg.quality === 0 ? 0.6 : cfg.quality === 1 ? 0.8 : cfg.quality === 2 ? 1.0 : autoScale; }
+function viewSize(){
+  return [OFFLINE ? (+qs.get('w') || innerWidth) : innerWidth, OFFLINE ? (+qs.get('h') || innerHeight) : innerHeight];
+}
+function build(){
+  const [vw, vh] = viewSize();
+  if (!(vw > 0 && vh > 0)) return false;              // fenêtre de taille nulle (mise en veille, écran retiré) : on attend
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), s = qualityScale();
+  const nW = Math.max(64, Math.round(vw*dpr*s)), nH = Math.max(64, Math.round(vh*dpr*s));
+  const oldA = aspect;
+  W = nW; H = nH; aspect = W / H;
+  canvas.width = W; canvas.height = H;
+  free(liq); liq = target(W, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR, 2);
+  free(shT); shT = target(Math.max(16, W >> 2), Math.max(16, H >> 2), gl.R16F, gl.RED, gl.HALF_FLOAT);
+  free(bgT); bgT = target(Math.max(16, W >> 1), Math.max(16, H >> 1), gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR_MIPMAP_LINEAR);
+  bgDirty = true;
+  if (oldA !== aspect && drop.init) { const k = aspect / oldA; drop.x *= k; mouse.x *= k; film.forEach(f => f.x *= k); beads.forEach(b => b.x *= k); }
+  return true;
+}
+
+// ---------------- souris ----------------
+const mouse = { x: 0.5, y: 0.5 };
+function onMove(cx, cy){
+  const [vw, vh] = viewSize();
+  if (!(vw > 0 && vh > 0) || !isFinite(cx) || !isFinite(cy)) return;   // fenêtre de taille nulle : on ignore
+  mouse.x = Math.min(Math.max(cx / vh, 0), vw / vh); mouse.y = Math.min(Math.max(1 - cy / vh, 0), 1);
+}
+addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+addEventListener('pointermove', e => onMove(e.clientX, e.clientY));
+addEventListener('touchmove', e => { const t = e.touches[0]; if (t) onMove(t.clientX, t.clientY); }, { passive: true });
+
+// ---------------- la goutte ----------------
+// La souris tire la goutte (ressort amorti, vitesse limitée comme une vraie goutte qui coule). Au repos elle
+// reste accrochée tant que la traction est faible, puis elle part d'un coup. En filant, son arrière s'étire en
+// cou ; le cou laisse sur le chemin un filet de liquide qui, après un instant, se resserre entre des points
+// irréguliers et se casse en perles. Les perles sèchent lentement. Son volume est conservé à peu près.
+// Fusion : quand la goutte en touche une autre (une perle, une gouttelette posée), un pont de liquide se forme
+// au point de contact et s'élargit très vite. La plus petite, où la pression de Laplace (2γ/r) est la plus forte,
+// se vide dans la grande à travers ce pont ; la grande se bombe de ce côté et son centre de masse s'y déplace,
+// puis elle tremble et se pose.
+const R0 = () => 0.030 * cfg.dropSize * theme().size;   // rayon de la goutte au repos
+const PAT_S = () => 88 / (2*R0());               // texels du motif par hauteur d'écran (≈ 7 vers en travers)
+const drop = { init: false, x: 0, y: 0, vx: 0, vy: 0, A: 0, A0: 0, R: 0, neck: 0, dx: 1, dy: 0, s: 0, lastS: 0, nextSite: 0,
+  wob: 0, pinned: true, u0: 0, v0: 0, sn: 0, qx: 0, qy: 0, qvx: 0, qvy: 0, pvx: 0, pvy: 0, site: null, rep: 0, inc: [] };
+const SU = 0.10, SV = 0.9;   // motif du filet : étiré le long du chemin, à peine resserré en travers
+const film = [];    // filet déposé : { x, y, s, w, r, v, tx, ty, age, site, k, drain }
+// perles (et futurs points de rupture du filet) et gouttelettes posées (stat) :
+// { x, y, s, rf, r, el, age, tb, lam, tx, ty, u, v, fresh, away, stat, gin } ; en fusion : { mg, mT, mA, mf, mr0 }
+const beads = [];
+const rnd = Math.random;
+const smooth = (a, b, x) => { const t = Math.min(Math.max((x - a)/(b - a), 0), 1); return t*t*(3 - 2*t); };
+function noise1(t){ const i = Math.floor(t), f = t - i, u = f*f*(3 - 2*f); const h = n => { const s = Math.sin(n*127.1)*43758.5453; return s - Math.floor(s); }; return h(i) + (h(i+1) - h(i))*u; }
+// d'où vient la couleur d'une perle : un point du motif, pris dans un ver ou dans un sillon
+let patData = null;
+// une perle naît du filet : elle prend la couleur d'un des traits du filet à cet endroit (plus souvent un ver)
+function beadSource(u, v, w){
+  const S = PAT_S(), wantWorm = rnd() < 0.62, wrap = t => ((Math.floor(t) % PAT_N) + PAT_N) % PAT_N;
+  for (let t=0;t<10;t++){
+    const vv = v + (rnd() - 0.5)*1.6*w*S*SV;
+    if (!patData) return { u, v: vv };
+    const sd = patData[4*(wrap(vv)*PAT_N + wrap(u))]/255*16 - 8 + 1.5;
+    if ((sd > 0.6) === wantWorm && Math.abs(sd) > 0.6) return { u: Math.floor(u) + 0.5, v: Math.floor(vv) + 0.5 };
+  }
+  return { u, v };
+}
+// gouttelettes posées (pluie sur la vitre, billes de mercure) : beaucoup de petites, quelques grosses, sans
+// chevauchement, jamais sous la goutte. grown : déjà là (sinon elle vient de tomber)
+function addDroplet(grown){
+  const T = theme(), r0 = R0();
+  for (let t=0;t<8;t++){
+    const rf = r0*(T.dropR[0] + (T.dropR[1] - T.dropR[0])*Math.pow(rnd(), 2.2));
+    const x = rf + rnd()*(aspect - 2*rf), y = rf + rnd()*(1 - 2*rf);
+    if (Math.hypot(x - drop.x, y - drop.y) < drop.R*1.8 + rf) continue;
+    let ok = true;
+    for (const b of beads) if (b.stat && Math.hypot(b.x - x, b.y - y) < b.rf + rf + 0.003) { ok = false; break; }
+    if (!ok) continue;
+    beads.push({ x, y, s: -1e9, rf, r: grown ? rf : 0, el: 1, age: 0, tb: 0, lam: 0, tx: 1, ty: 0, u: 0.5, v: 0.5,
+      fresh: false, away: true, stat: true, gin: grown ? 1 : 0 });
+    return true;
+  }
+  return false;
+}
+function seedDroplets(){ const n = Math.round(theme().droplets*aspect); for (let i=0;i<n;i++) addDroplet(true); }
+function resetDrop(x, y){
+  Object.assign(drop, { init: true, x, y, vx: 0, vy: 0, s: 0, lastS: 0, nextSite: 0, neck: 0, pinned: true, sn: 0, site: null, rep: 0,
+    qx: 0, qy: 0, qvx: 0, qvy: 0, pvx: 0, pvy: 0, u0: 40 + rnd()*170, v0: 40 + rnd()*170 });
+  drop.A0 = drop.A = Math.PI*R0()*R0(); drop.R = R0();
+  film.length = 0; beads.length = 0; drop.inc.length = 0;
+  mouse.x = x; mouse.y = y;
+  seedDroplets();
+}
+// la goutte touche une perle ou une gouttelette : la fusion commence
+function startMerge(b, T){
+  b.mg = 1e-4; b.mf = 0; b.mr0 = Math.max(b.r, 1e-4); b.mA = Math.PI*b.r*b.r;
+  // une toute petite se vide en quelques centièmes de seconde, une presque aussi grosse en un quart de seconde
+  // (le miel, visqueux, bien plus lentement)
+  b.mT = (0.06 + 0.22*Math.min(1, b.r/drop.R))*T.slow;
+  // liquide à motifs : la couleur de la petite entre dans la grande, s'y mélange puis s'efface
+  if (T.mat === 0) { const ex = b.x - drop.x, ey = b.y - drop.y, d = Math.hypot(ex, ey) || 1;
+    drop.inc.push({ b, ux: ex/d, uy: ey/d, u: b.u, v: b.v, a: Math.min(1, (b.r/drop.R)**2), f: 0, age: 0 });
+    if (drop.inc.length > 6) drop.inc.shift(); }
+}
+// un pas de la fusion ; vrai quand la petite goutte est entièrement passée dans la grande
+function stepMerge(b, dt, T){
+  b.mg += dt;
+  // le pont s'ouvre d'abord, puis le liquide passe
+  const f = smooth(0, b.mT, b.mg - 0.025*T.slow), dA = b.mA*(f - b.mf);
+  b.mf = f;
+  const ex = b.x - drop.x, ey = b.y - drop.y, d = Math.hypot(ex, ey) || 1e-6;
+  const k = dA/(drop.A + dA);
+  drop.A += dA;
+  // le centre de masse se déplace vers ce qui arrive, et le liquide qui entre bombe la goutte de ce côté
+  drop.x += ex*k*0.85; drop.y += ey*k*0.85;
+  drop.qvx += ex/d*k*T.imp; drop.qvy += ey/d*k*T.imp;
+  b.r = b.mr0*Math.sqrt(Math.max(0, 1 - f));
+  // en se vidant, la petite reste collée au pont : elle est tirée vers la grande
+  const reach = drop.R*0.92 + b.r*0.8;
+  if (d > reach) { b.x = drop.x + ex/d*reach; b.y = drop.y + ey/d*reach; }
+  return f >= 1;
+}
+function stepDrop(dt){
+  const T = theme(), f = Math.max(cfg.follow, 0)*T.speed, r0 = R0(), slow = T.slow;
+  if (Math.abs(drop.A0 - Math.PI*r0*r0) > 1e-12) { const k = Math.PI*r0*r0 / drop.A0; drop.A0 *= k; drop.A *= k; }
+  const R = drop.R;
+  // la goutte rejoint le curseur
+  const K = 26*f*f, Cd = 2*Math.sqrt(K)*0.95;
+  const ex = mouse.x - drop.x, ey = mouse.y - drop.y, dist = Math.hypot(ex, ey);
+  let ax = K*ex - Cd*drop.vx, ay = K*ey - Cd*drop.vy;
+  const sp0 = Math.hypot(drop.vx, drop.vy);
+  // accroche : une goutte posée ne part que si on la tire assez (puis elle file d'un coup)
+  if (drop.pinned) {
+    if (dist > 0.5*R && f > 0) drop.pinned = false;
+    else { ax = ay = 0; const k = Math.exp(-dt*25); drop.vx *= k; drop.vy *= k; }
+  } else if (sp0 < 0.012 && dist < 0.25*R) drop.pinned = true;
+  drop.vx += ax*dt; drop.vy += ay*dt;
+  // vitesse limite, irrégulière : le support a des accroches, la goutte avance par à-coups
+  const vmax = 0.85*Math.max(f, 0.05);
+  const slip = 0.78 + 0.22*noise1(drop.s/(0.5*R) + 3.7);
+  let sp = Math.hypot(drop.vx, drop.vy);
+  if (sp > vmax*slip) { drop.vx *= vmax*slip/sp; drop.vy *= vmax*slip/sp; sp = vmax*slip; }
+  // elle serpente (une goutte de pluie beaucoup, le miel presque pas)
+  drop.wob += dt*(1.5 + 9*sp/vmax);
+  const wob = (noise1(drop.wob) - 0.5) * 0.30 * sp * T.meander;
+  const nx = -drop.vy/(sp + 1e-9), ny = drop.vx/(sp + 1e-9);
+  const mx = (drop.vx + nx*wob)*dt, my = (drop.vy + ny*wob)*dt;
+  const ox = drop.x, oy = drop.y;
+  drop.x = Math.min(Math.max(drop.x + mx, R*0.6), aspect - R*0.6);
+  drop.y = Math.min(Math.max(drop.y + my, R*0.6), 1 - R*0.6);
+  const ddx = drop.x - ox, ddy = drop.y - oy, ds = Math.hypot(ddx, ddy);
+  drop.s += ds;
+  if (ds > 1e-7) {
+    const k = 1 - Math.exp(-dt*14);
+    let dx = drop.dx + (ddx/ds - drop.dx)*k, dy = drop.dy + (ddy/ds - drop.dy)*k; const l = Math.hypot(dx, dy) || 1;
+    drop.dx = dx/l; drop.dy = dy/l;
+    // la surface roule un peu vers l'avant en coulant
+    drop.u0 -= ddx*PAT_S()*0.15; drop.v0 -= ddy*PAT_S()*0.15;
+  }
+  const sn = Math.min(1, sp/vmax); drop.sn += (sn - drop.sn)*(1 - Math.exp(-dt*6));
+
+  // forme : retenue, elle s'étire vers la souris ; en route, son arrière s'allonge ; l'inertie du liquide
+  // l'allonge quand elle démarre et la fait déborder vers l'avant quand elle freine, puis elle tremble et se pose
+  {
+    let tx = -drop.dx*0.10, ty = -drop.dy*0.10;   // au repos, la ligne de contact reste un peu tirée vers l'arrière
+    if (drop.pinned) { if (dist > 1e-6) { const s = Math.min(0.38, 0.8*dist/R); tx += ex/dist*s; ty += ey/dist*s; } }
+    else if (sp > 1e-6) { const s = 0.45*T.tear*Math.min(1, sp/(0.7*vmax)); tx = -drop.vx/sp*s; ty = -drop.vy/sp*s; }
+    let acx = (drop.vx - drop.pvx)/Math.max(dt, 1e-4), acy = (drop.vy - drop.pvy)/Math.max(dt, 1e-4);
+    drop.pvx = drop.vx; drop.pvy = drop.vy;
+    const al = Math.hypot(acx, acy); if (al > 15) { acx *= 15/al; acy *= 15/al; }
+    // ressort de la forme, propre à chaque liquide : le mercure vibre vite, le miel ne tremble presque pas
+    const W2 = T.wobW*T.wobW, Z2 = 2*T.wobZ*T.wobW, Bk = 0.7/r0*W2/576, h = dt/2;
+    for (let i=0;i<2;i++){
+      drop.qvx += (-W2*(drop.qx - tx) - Z2*drop.qvx - Bk*acx)*h;
+      drop.qvy += (-W2*(drop.qy - ty) - Z2*drop.qvy - Bk*acy)*h;
+      drop.qx += drop.qvx*h; drop.qy += drop.qvy*h;
+    }
+    const ql = Math.hypot(drop.qx, drop.qy); if (ql > 0.7) { drop.qx *= 0.7/ql; drop.qy *= 0.7/ql; }
+  }
+
+  // filet déposé derrière la goutte (le métal liquide ne mouille pas : pas de filet)
+  const hasFilm = T.film[0] + T.film[1] > 0;
+  const w = R*(T.film[0] + T.film[1]*drop.sn)*Math.sqrt(cfg.trail);
+  const spacing = Math.max(0.33*w, 0.0007);
+  if (hasFilm && cfg.trail > 0.02) {
+    while (drop.s - drop.lastS >= spacing) {
+      drop.lastS += spacing;
+      const back = (drop.s - drop.lastS)/Math.max(ds, 1e-9);
+      const px = drop.x - ddx*back, py = drop.y - ddy*back;
+      const fv = drop.v0 + 17;
+      if (drop.lastS >= drop.nextSite) {
+        // espacement et tailles irréguliers : des perles de toutes tailles, quelques grosses, beaucoup de petites
+        const lam = w*(3.0 + 8.0*rnd()*rnd() + 1.5*rnd());
+        const big = rnd() < 0.15 ? 0.5 + 0.7*rnd() : 0;
+        const j = (rnd() - 0.5)*w*1.1;
+        const nb = { x: px - drop.dy*j, y: py + drop.dx*j, s: drop.lastS, rf: w*(0.40 + 1.0*rnd()*rnd() + big)*Math.min(1.6, Math.sqrt(lam/(4.5*w))),
+          r: 0, el: 2.4, age: 0, tb: T.tb[0] + T.tb[1]*rnd(), lam, tx: drop.dx, ty: drop.dy, ...beadSource(drop.lastS*PAT_S()*SU, fv, w), fresh: true };
+        // le filet le plus proche de ce nouveau point s'y rassemblera
+        const prev = drop.site;
+        for (let i=film.length-1;i>=0;i--){ const fm = film[i]; if (prev && fm.s < 0.5*(prev.s + nb.s)) break; fm.site = nb; }
+        beads.push(nb); drop.site = nb;
+        drop.nextSite = drop.lastS + lam;
+      }
+      const wi = w*(0.80 + 0.40*noise1(drop.lastS/(2.5*w + 1e-6) + 7.3));   // un filet n'est jamais un trait régulier
+      film.push({ x: px, y: py, s: drop.lastS, w: wi, r: wi, v: fv, tx: drop.dx, ty: drop.dy, age: 0, site: drop.site });
+      drop.A -= spacing*w*0.05;
+    }
+    if (drop.nextSite < drop.lastS - 1) drop.nextSite = drop.lastS;
+  } else if (!hasFilm && cfg.trail > 0.02) {
+    // métal liquide : quand il file vite, de petites billes se détachent de son arrière
+    drop.lastS = drop.s;
+    if (drop.s >= drop.nextSite) {
+      if (drop.sn > 0.5 && rnd() < 0.45*Math.min(1, cfg.trail)) {
+        const rf = R*(0.10 + 0.20*rnd()), j = (rnd() - 0.5)*R*0.5;
+        beads.push({ x: drop.x - drop.dx*R*0.75 - drop.dy*j, y: drop.y - drop.dy*R*0.75 + drop.dx*j, s: drop.s, rf, r: rf, el: 1.3,
+          age: 0, tb: -0.4, lam: 0, tx: drop.dx, ty: drop.dy, u: 0.5, v: 0.5, fresh: true });
+        drop.A -= Math.PI*rf*rf;
+      }
+      drop.nextSite = drop.s + R*(1.2 + 2.5*rnd());
+    }
+  } else drop.lastS = drop.s;
+
+  // cou : s'allonge quand la goutte file, se rétracte quand elle s'arrête (tension de surface ; le miel, lentement)
+  const neckT = R*(T.neck[0] + T.neck[1]*drop.sn)*Math.min(1, cfg.trail + 0.3);
+  drop.neck += (neckT - drop.neck)*(1 - Math.exp(-dt*(neckT > drop.neck ? 5 : 9)/Math.sqrt(slow)));
+
+  // le filet vieillit hors du cou, se resserre entre les perles puis disparaît dans elles
+  for (let i=film.length-1;i>=0;i--){
+    const fm = film[i];
+    if (drop.s - fm.s > drop.neck) fm.age += dt;
+    // il se resserre d'abord loin des points de rupture, puis se retire vers eux : des boudins qui s'arrondissent
+    const st = fm.site, off = st ? Math.min(1, Math.abs(fm.s - st.s)/(0.5*st.lam)) : 1;
+    const t0 = (st ? st.tb : 0.5) - 0.30*off*slow, t1 = t0 + 0.09*slow;
+    // quand la goutte s'arrête, le bout de queue encore collé à elle se vide dans la goutte
+    const sg = drop.s - fm.s;
+    if (drop.sn < 0.3 && sg > drop.neck && sg < drop.neck + 1.6*R) fm.k = (fm.k ?? 1) * Math.exp(-dt*7/slow);
+    // le filet que la goutte recouvre se vide dans elle
+    if (fm.drain) fm.k = (fm.k ?? 1) * Math.exp(-dt*25/slow);
+    fm.r = fm.w * (fm.k ?? 1) * (1 - smooth(t0, t1, fm.age));
+    if (fm.age > t1 || (fm.k ?? 1) < 0.04) { film.splice(i, 1); continue; }
+  }
+  const dryT = cfg.dry*T.dryK;
+  for (let i=beads.length-1;i>=0;i--){
+    const b = beads[i];
+    if (b.mg > 0) { if (stepMerge(b, dt, T)) beads.splice(i, 1); continue; }
+    if (b.stat) {   // gouttelette qui vient de tomber : elle s'étale d'un coup, puis se pose
+      if (b.gin < 1) b.gin = Math.min(1, b.gin + dt/0.15);
+      b.r = b.rf*smooth(0, 1, b.gin)*(1 + 0.18*Math.sin(Math.PI*b.gin));
+      continue;
+    }
+    if (drop.s - b.s > drop.neck || !b.fresh) { b.age += dt; b.fresh = false; }
+    const grow = Math.sqrt(smooth(b.tb - 0.25*slow, b.tb + 0.30*slow, b.age));
+    b.el = 1 + 1.4*(1 - smooth(b.tb - 0.05*slow, b.tb + 0.6*slow, b.age));   // allongée en naissant, ronde ensuite
+    const dk = dryT > 0 ? Math.max(0, 1 - Math.max(0, b.age - b.tb - 0.5)/Math.max(dryT, 1)) : 1;
+    b.r = b.rf * grow * Math.sqrt(dk);
+    if (b.age > b.tb + 0.6*slow && b.r < 0.18*b.rf) { beads.splice(i, 1); continue; }
+  }
+  // ce que la goutte touche, elle l'avale ; une perle qui vient de naître doit d'abord s'être détachée d'elle.
+  // Le bord de la goutte est celui de sa forme du moment (étirée, en larme) : rayon dans la direction de la perle
+  const ql = Math.hypot(drop.qx, drop.qy), qux = ql > 1e-5 ? drop.qx/ql : 1, quy = ql > 1e-5 ? drop.qy/ql : 0;
+  const edge = (cx, cy) => { const p = cx*qux + cy*quy, q = cy*qux - cx*quy, a = p > 0 ? 1 + ql : 1 + 0.2*ql, b = 1 + 0.42*ql;
+    return R/Math.sqrt((p/a)*(p/a) + (q*b)*(q*b)); };
+  for (const b of beads){
+    if (b.mg > 0 || !(b.r > 1e-5)) continue;
+    const td = Math.hypot(b.x - drop.x, b.y - drop.y);
+    if (!b.away) {
+      if (td > R + 1.6*b.r + 0.002 && drop.s - b.s > drop.neck + R) b.away = true;
+      continue;
+    }
+    // les bords se rejoignent (à un tiers de rayon près, le pont naît déjà) : la fusion commence
+    if (td < edge((b.x - drop.x)/(td || 1), (b.y - drop.y)/(td || 1)) + b.r*1.3) startMerge(b, T);
+  }
+  for (const fm of film){
+    if (fm.drain || drop.s - fm.s < drop.neck + R) continue;
+    if (Math.hypot(fm.x - drop.x, fm.y - drop.y) < R*0.85) { fm.drain = true; drop.A += fm.r*fm.r*0.6; }
+  }
+  while (film.length > 900) film.shift();
+  let nStat = 0; for (const b of beads) if (b.stat) nStat++;
+  for (let i=0, extra = beads.length - 420 - nStat; i<beads.length && extra > 0; ){
+    const b = beads[i]; if (!b.stat && !(b.mg > 0)) { beads.splice(i, 1); extra--; } else i++;
+  }
+  for (let i=drop.inc.length-1;i>=0;i--){
+    const c = drop.inc[i]; c.f = c.b.mf ?? 1;
+    if (c.f >= 1) c.age += dt;
+    if (c.age > 2.5) drop.inc.splice(i, 1);
+  }
+  // pluie : de nouvelles gouttelettes tombent sur la vitre
+  if (T.regrow) { drop.rep += dt; if (drop.rep > 0.15) { drop.rep = 0; if (nStat < Math.round(T.droplets*aspect)) addDroplet(false); } }
+  // la goutte revient lentement à sa taille de repos
+  drop.A += (drop.A0 - drop.A)*Math.min(1, dt*T.relax);
+  drop.A = Math.min(Math.max(drop.A, 0.65*drop.A0), 1.8*drop.A0);
+  drop.R = Math.sqrt(drop.A/Math.PI);
+}
+// garde-fou : si un calcul a dérapé (division par zéro...), on repose la goutte au centre
+function sane(){
+  const ok = [drop.x, drop.y, drop.vx, drop.vy, drop.A, drop.R, drop.neck, drop.s, drop.qx, drop.qy, mouse.x, mouse.y].every(Number.isFinite);
+  if (!ok) { resetDrop(0.5*aspect, 0.5); return false; }
+  return true;
+}
+
+// ---------------- instances ----------------
+let nInst = 0, nShadow = 0;
+function put(x, y, r, h, mx, my, u0, v0, dx, dy, sa, sc, domeR, wgt, stretch, kind){
+  if (nInst >= MAXI || !(r > 1e-5)) return;
+  const o = 16*nInst++;
+  inst[o] = x; inst[o+1] = y; inst[o+2] = r; inst[o+3] = h;
+  inst[o+4] = mx; inst[o+5] = my; inst[o+6] = u0; inst[o+7] = v0;
+  inst[o+8] = dx; inst[o+9] = dy; inst[o+10] = sa; inst[o+11] = sc;
+  inst[o+12] = domeR; inst[o+13] = wgt; inst[o+14] = stretch; inst[o+15] = kind;
+}
+const KR = 1.5;                                  // rayon du noyau / rayon visible
+const CHAIN = (sp, r) => sp*15/(16*KR*r);        // poids d'un maillon de chaîne : un filet continu vaut 1 au centre
+function buildInstances(){
+  nInst = 0;
+  const R = drop.R, S = PAT_S(), str = 1/(1 + 1.4*drop.sn), T = theme(), slow = T.slow;
+  // calotte sphérique (eau, mercure, miel) : la hauteur suit le rayon moyen des morceaux. Le filet et le cou
+  // passent sous la goutte (ils partent de son centre) : là, ils prennent la hauteur de la goutte, sinon ils y
+  // creuseraient un sillon qui se verrait par réfraction
+  const hs = (x, y, r) => T.cap > 0 ? R/r + (1 - R/r)*smooth(0.5*R, 1.1*R, Math.hypot(x - drop.x, y - drop.y)) : 1.0;
+  // la goutte
+  put(drop.x, drop.y, R, 1.0, drop.x, drop.y, drop.u0, drop.v0, drop.dx, drop.dy, S, S, R, 1, str, 0);
+  // le cou : l'arrière de la goutte s'effile en larme jusqu'au filet, du même liquide et du même motif. Un maillon
+  // tous les 0,12 rayon au plus serré : des dizaines de grosses bosses empilées, additionnées en demi-flottants,
+  // strieraient la surface (et l'eau, qui réfracte, le montrerait)
+  let prevS = null;
+  for (let i=film.length-1;i>=0;i--){
+    const fm = film[i], sg = drop.s - fm.s;
+    if (sg > drop.neck) break;
+    if (sg < 0.2*R) continue;
+    const q = (sg - 0.2*R) / Math.max(drop.neck - 0.2*R, 1e-6);
+    const r = fm.w + (R*0.85 - fm.w)*Math.pow(1 - q, 1.35);
+    const step = Math.max(0.33*fm.w, 0.0007, 0.12*r);
+    if (prevS !== null && prevS - fm.s < step) continue;
+    const sp = prevS === null ? step : prevS - fm.s;
+    prevS = fm.s;
+    put(fm.x, fm.y, r, hs(fm.x, fm.y, r), drop.x, drop.y, drop.u0, drop.v0, drop.dx, drop.dy, S, S, R, CHAIN(sp, r)*1.05, str, 3);
+  }
+  // le filet : traits du motif étirés le long du chemin
+  for (const fm of film){
+    if (drop.s - fm.s <= drop.neck || fm.r <= 0) continue;
+    const sp = Math.max(0.33*fm.w, 0.0007);
+    put(fm.x, fm.y, fm.r, hs(fm.x, fm.y, fm.r), fm.x, fm.y, fm.s*S*SU, fm.v, fm.tx, fm.ty, S*SU, S*SV, 0, CHAIN(sp, fm.w), 1, 1);
+  }
+  // fusion : le pont de liquide entre la goutte et ce qu'elle avale. Il naît au contact, s'élargit très vite
+  // (comme t^2/3), puis s'amincit à mesure que la petite se vide
+  for (const b of beads){
+    if (!(b.mg > 0) || !(b.r > 1e-5)) continue;
+    const ex = b.x - drop.x, ey = b.y - drop.y, d = Math.hypot(ex, ey);
+    if (d < 1e-6) continue;
+    const ux = ex/d, uy = ey/d, a0 = R*0.7, L = d - a0;
+    if (L <= 0) continue;
+    const wb = b.mr0*Math.max(0.12, 0.78*Math.min(1, Math.pow(b.mg/(0.03*slow), 2/3))*Math.sqrt(Math.max(0.15, 1 - b.mf)));
+    const n = Math.min(40, Math.max(2, Math.ceil(L/(0.33*wb)))), sp = L/n;
+    for (let i=0;i<=n;i++){
+      const x = drop.x + ux*(a0 + sp*i), y = drop.y + uy*(a0 + sp*i);
+      put(x, y, wb, 1.0, x, y, b.u, b.v, ux, uy, S, S, 0, CHAIN(sp, wb), 1, 2);
+    }
+  }
+  // les perles et les gouttelettes
+  for (const b of beads){
+    if (b.r <= 0) continue;
+    const fade = Math.min(1, b.r/(0.25*b.rf + 1e-9));
+    put(b.x, b.y, b.r, 1.0, b.x, b.y, b.u, b.v, b.tx, b.ty, S, S, 0, fade, b.el || 1, 2);
+  }
+  // le liquide avalé, dans la goutte : une tache de sa couleur, entrée du côté du pont, qui gagne le milieu en se
+  // mélangeant (sans ombre ni relief à elle : sa hauteur est celle de la goutte)
+  nShadow = nInst;
+  for (const c of drop.inc){
+    const w = 0.65*c.f*Math.exp(-c.age/0.9)*Math.min(1, 0.4 + 2*c.a);
+    const off = R*(0.42 - 0.25*smooth(0, 1.5, c.age)), ri = R*(0.22 + 0.10*Math.sqrt(c.a) + 0.10*smooth(0, 2, c.age));
+    const x = drop.x + c.ux*off, y = drop.y + c.uy*off;
+    put(x, y, ri, R/ri, x, y, c.u, c.v, c.ux, c.uy, S, S, 0, w, 1, 2);
+  }
+}
+
+// ---------------- rendu ----------------
+let time = 0;
+function render(){
+  const T = theme(), L = look(), D = L.decor;
+  if (bgDirty) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bgT.fbo); gl.viewport(0, 0, bgT.w, bgT.h);
+    gl.useProgram(P.bg.p); const u = P.bg.u, rp = L.rain;
+    gl.uniform1f(u.uA, aspect); gl.uniform1f(u.uSeed, 3.7 + (cfg.decor|0)*1.3 + T.bg*2.1); gl.uniform1f(u.uAA, 1.2/bgT.h);
+    gl.uniform1f(u.uType, T.bg); gl.uniform1f(u.uGlare, [0.20, 0, 0.10, 0.16][T.bg]);
+    gl.uniform3fv(u.uSkyA, rp.skyA); gl.uniform3fv(u.uSkyB, rp.skyB);
+    gl.uniform3fv(u.uL1, rp.l[0]); gl.uniform3fv(u.uL2, rp.l[1]); gl.uniform3fv(u.uL3, rp.l[2]); gl.uniform3fv(u.uL4, rp.l[3]);
+    gl.uniform3fv(u.uBase, hex(D.base)); gl.uniform3fv(u.uLiqA, hex(D.liqA)); gl.uniform3fv(u.uLiqB, hex(D.liqB));
+    gl.uniform3fv(u.uLineCol, hex(D.lineCol)); gl.uniform3fv(u.uSpeckCol, hex(D.speckCol)); gl.uniform3fv(u.uRingCol, hex(D.ringCol));
+    gl.uniform3fv(u.uDropMul, D.dropMul); gl.uniform3fv(u.uDropAdd, D.dropAdd);
+    gl.uniform4f(u.uTh, covTh(D.covA), covTh(D.covB), D.lines, D.mottle);
+    gl.uniform4f(u.uAmt, D.speck, D.bubbles, D.oil, 0);
+    gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, bgT.tex); gl.generateMipmap(gl.TEXTURE_2D);
+    bgDirty = false;
+  }
+  buildInstances();
+  gl.bindVertexArray(dropVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst, 0, nInst*16);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.blendEquation(gl.FUNC_ADD);
+  // liquide : épaisseur + couleur
+  gl.bindFramebuffer(gl.FRAMEBUFFER, liq.fbo); gl.viewport(0, 0, W, H);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
+  gl.useProgram(P.drop.p); unit = 0;
+  { const u = P.drop.u;
+    gl.uniform1f(u.uA, aspect); gl.uniform1f(u.uKR, KR); gl.uniform1f(u.uPatN, PAT_N); gl.uniform1f(u.uDome, 0.35); gl.uniform1f(u.uWormW, 1.5);
+    gl.uniform4f(u.uWob, drop.s/(0.9*drop.R) + 1.3, -drop.s/(1.3*drop.R) + 4.1, drop.s/(0.7*drop.R) + 2.2, 0);
+    { const ql = Math.hypot(drop.qx, drop.qy); gl.uniform4f(u.uDef, ql > 1e-5 ? drop.qx/ql : 1, ql > 1e-5 ? drop.qy/ql : 0, ql, 0); }
+    gl.uniform3fv(u.uCell, [...L.cells[0], ...L.cells[1], ...L.cells[2]]);
+    gl.uniform3fv(u.uOutline, C(L.outline)); gl.uniform3fv(u.uGapA, C(L.gapA)); gl.uniform3fv(u.uGapB, C(L.gapB)); gl.uniform3fv(u.uGapC, C(L.gapC));
+    gl.uniform1f(u.uMat, T.mat); gl.uniform3fv(u.uTint, L.tint);
+    bindTex(u.uPat, patTex); }
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nInst);
+  // ombre (aucune pour la pluie : la scène est loin derrière la vitre)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shT.fbo); gl.viewport(0, 0, shT.w, shT.h);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  if (L.shadowAmt > 0) {
+    gl.useProgram(P.sh.p);
+    { const u = P.sh.u, r0 = R0(); gl.uniform1f(u.uA, aspect); gl.uniform1f(u.uR0, r0); gl.uniform2f(u.uOff, -0.20*r0*T.shLen, -0.28*r0*T.shLen); }
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nShadow);
+  }
+  gl.disable(gl.BLEND);
+  // image finale
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
+  gl.useProgram(P.comp.p); unit = 0;
+  { const u = P.comp.u;
+    bindTex(u.uBg, bgT.tex); bindTex(u.uL0, liq.texs[0]); bindTex(u.uL1, liq.texs[1]); bindTex(u.uSh, shT.tex);
+    gl.uniform2f(u.uTexel, 1/W, 1/H); gl.uniform1f(u.uA, aspect); gl.uniform1f(u.uTime, time); gl.uniform1f(u.uR0, R0());
+    gl.uniform1f(u.uBgLod, T.lod); gl.uniform1f(u.uBumpK, 1.5*H/PAT_S());
+    { const th = T.cap*Math.PI/180;   // calotte sphérique : h = r (√(1/sin²θ − ρ²) − cot θ), sommet r tan(θ/2)
+      gl.uniform1f(u.uCap, T.cap > 0 ? 1 : 0); gl.uniform1f(u.uCapA, T.cap > 0 ? 1/Math.sin(th) : 1); gl.uniform1f(u.uCapB, T.cap > 0 ? 1/Math.tan(th) : 0);
+      gl.uniform1f(u.uHF, T.cap > 0 ? Math.tan(th/2) : T.hf); }
+    gl.uniform1f(u.uMat, T.mat); gl.uniform1f(u.uProf, T.prof); gl.uniform1f(u.uRefr, L.refr);
+    gl.uniform1f(u.uContact, L.contact); gl.uniform3fv(u.uTint, L.tint); gl.uniform3fv(u.uSigma, L.sigma);
+    gl.uniform3fv(u.uWall, C(L.wall)); gl.uniform3fv(u.uLip, C(L.lip)); gl.uniform3fv(u.uShadowCol, C(L.shadow));
+    gl.uniform1f(u.uGloss, L.gloss); gl.uniform1f(u.uFres, L.fres); gl.uniform1f(u.uShadowAmt, L.shadowAmt);
+    gl.uniform1f(u.uShadowMix, L.shadowMix); gl.uniform1f(u.uShell, L.shell); }
+  gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+function step(dt){
+  if (!sane()) return;
+  stepDrop(dt);
+  sane();
+  time += dt;
+}
+
+// ---------------- Wallpaper Engine ----------------
+let fpsLimit = 0;
+const num = (p, k, set) => { if (p[k] && p[k].value !== undefined && p[k].value !== '' && isFinite(+p[k].value)) set(+p[k].value); };
+window.wallpaperPropertyListener = {
+  applyUserProperties(p){
+    let rebuild = false;
+    num(p, 'theme', v => { if ((v|0) !== cfg.theme) { cfg.theme = v|0; bgDirty = true; if (drop.init) resetDrop(drop.x, drop.y); } });
+    num(p, 'dropsize', v => cfg.dropSize = Math.min(Math.max(v, 0.3), 3));
+    num(p, 'follow', v => cfg.follow = Math.max(v, 0));
+    num(p, 'trail', v => cfg.trail = Math.max(v, 0));
+    num(p, 'dry', v => cfg.dry = Math.max(v, 1));
+    num(p, 'decor', v => { cfg.decor = v|0; bgDirty = true; });
+    num(p, 'dropcolors', v => cfg.dropColors = v|0);
+    num(p, 'raincolors', v => { cfg.rainColors = v|0; bgDirty = true; });
+    num(p, 'metal', v => cfg.metal = v|0);
+    num(p, 'honey', v => cfg.honey = v|0);
+    if (p.mycolor && typeof p.mycolor.value === 'string') {   // couleur de Wallpaper Engine : "r v b" entre 0 et 1
+      const c = p.mycolor.value.trim().split(/\s+/).slice(0, 3).map(Number);
+      if (c.length === 3 && c.every(Number.isFinite)) { cfg.myColor = c.map(v => Math.min(Math.max(v, 0), 1)); bgDirty = true; }
+    }
+    num(p, 'quality', v => { if ((v|0) !== cfg.quality) { cfg.quality = v|0; rebuild = true; } });
+    if (rebuild && !OFFLINE) build();
+  },
+  applyGeneralProperties(p){ if (p.fps) fpsLimit = p.fps; },
+};
+// réglages par l'adresse, pour l'aperçu dans un navigateur : index.html?theme=1&raincolors=2&mycolor=ff8800
+const qmap = { theme: 'theme', dropsize: 'dropSize', follow: 'follow', trail: 'trail', dry: 'dry', decor: 'decor',
+  dropcolors: 'dropColors', raincolors: 'rainColors', metal: 'metal', honey: 'honey', quality: 'quality' };
+for (const k in qmap) if (qs.has(k) && isFinite(parseFloat(qs.get(k)))) cfg[qmap[k]] = parseFloat(qs.get(k));
+if (/^#?[0-9a-f]{6}$/i.test(qs.get('mycolor') || '')) cfg.myColor = hex('#' + qs.get('mycolor').replace('#', ''));
+
+build();
+resetDrop(0.62*aspect, 0.56);
+addEventListener('resize', () => { if (!OFFLINE) build(); });
+
+let last = performance.now(), lastDraw = 0, slow = 0, frames = 0, acc = 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  if (fpsLimit > 0 && now - lastDraw < 1000/fpsLimit - 2) return;
+  lastDraw = now;
+  const dt = Math.min(Math.max((now - last)/1000, 0), 1/20); last = now;
+  step(dt); render();
+  // qualité auto : si les images saccadent sur la durée, on baisse un peu la résolution
+  if (cfg.quality < 0) {
+    acc += dt; frames++;
+    if (acc > 3) { const fps = frames/acc; acc = 0; frames = 0;
+      if (fps < 38 && (fpsLimit === 0 || fpsLimit > 45) && autoScale > 0.55) { if (++slow >= 2) { autoScale -= 0.1; slow = 0; build(); } } else slow = 0; }
+  }
+}
+if (!OFFLINE) requestAnimationFrame(frame);
+
+window.__drop = { cfg, drop, film, beads, mouse, gl, get aspect(){ return aspect; }, get ready(){ return patReady; },
+  run(n, dt = 1/30, path){
+    for (let i=0;i<n;i++){
+      if (path) { const m = path(i); if (m) { mouse.x = m[0]*aspect; mouse.y = m[1]; } }
+      step(dt);
+    }
+    render();
+    return canvas.toDataURL('image/jpeg', 0.92);
+  } };
+})();
+</script>
+</body>
+</html>

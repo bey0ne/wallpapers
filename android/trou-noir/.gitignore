@@ -1,0 +1,18 @@
+# Compilation
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+
+# Signature : la clé et ses mots de passe restent sur l'ordinateur de l'auteur
+*.keystore
+*.jks
+keystore.properties
+
+# Éditeurs et système
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
