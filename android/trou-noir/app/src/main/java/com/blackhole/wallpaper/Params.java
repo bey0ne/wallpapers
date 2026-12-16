@@ -20,6 +20,8 @@ import java.util.Random;
 /** Les réglages : valeurs du modèle en cours (nombres et couleurs) et options de l'app. */
 final class Params {
     static final String PREFS = "blackhole2";
+    /** Préfixe des clés de la version appliquée. */
+    private static final String APPLIED = "a.";
     /** Cadrage : conservé quand on change de modèle si l'utilisateur le demande. */
     static final String[] FRAMING = {"posX", "posY", "size", "tilt", "roll"};
 
@@ -190,15 +192,23 @@ final class Params {
 
     // ------------------------------------------------------------------------------------- persistance
 
-    void load(Context c) {
+    /** Réglages en cours dans l'app (brouillon). */
+    void load(Context c) { load(c, false); }
+
+    /**
+     * applied = true : la version appliquée, celle que dessine le fond d'écran. Elle ne change qu'avec
+     * « Appliquer » (avant la 2.2, l'app n'avait qu'une version : on la reprend en attendant).
+     */
+    void load(Context c, boolean applied) {
         ensure(c);
         SharedPreferences p = prefs(c);
+        String k = applied && p.contains(APPLIED + "values") ? APPLIED : "";
         v.clear();
         copy(defaults, v);
-        presetId = p.getString("preset", "interstellar");
+        presetId = p.getString(k + "preset", "interstellar");
         Preset base = find(c, presetId);
         if (base != null) copy(base.v, v);
-        String s = p.getString("values", null);
+        String s = p.getString(k + "values", null);
         if (s != null) {
             try {
                 readValues(new JSONObject(s), v);
@@ -206,31 +216,53 @@ final class Params {
                 // réglages illisibles : on garde le modèle de base
             }
         }
-        quality = p.getInt("quality", 0);
+        quality = p.getInt(k + "quality", 0);
         // Version 2.1 : 20 images par seconde par défaut. L'ancien défaut (30) passe à 20, un autre choix reste.
-        int old = p.getInt("fps", 30);
-        fps = p.contains("fps2") ? p.getInt("fps2", 20) : old == 30 ? 20 : old;
-        gyro = p.getBoolean("gyro", true);
-        scroll = p.getBoolean("scroll", true);
-        saver = p.getBoolean("saver", true);
-        parallax = p.getFloat("parallax", 0.6f);
+        int old = p.getInt(k + "fps", 30);
+        fps = p.contains(k + "fps2") ? p.getInt(k + "fps2", 20) : old == 30 ? 20 : old;
+        gyro = p.getBoolean(k + "gyro", true);
+        scroll = p.getBoolean(k + "scroll", true);
+        saver = p.getBoolean(k + "saver", true);
+        parallax = p.getFloat(k + "parallax", 0.6f);
     }
 
+    /** Garde le brouillon (le fond d'écran n'en tient pas compte). */
     void save(Context c) {
+        write(prefs(c).edit(), "").apply();
+    }
+
+    /** « Appliquer » : le brouillon devient la version du fond d'écran, qui se met à jour. */
+    void publish(Context c) {
+        SharedPreferences.Editor e = write(prefs(c).edit(), "");
+        write(e, APPLIED).putString(APPLIED + "sig", signature()).putLong("stamp", System.nanoTime()).apply();
+    }
+
+    /** Le brouillon diffère-t-il de ce que montre le fond d'écran ? */
+    boolean differsFromApplied(Context c) {
+        SharedPreferences p = prefs(c);
+        return p.contains(APPLIED + "sig") && !signature().equals(p.getString(APPLIED + "sig", ""));
+    }
+
+    private String signature() {
         try {
-            prefs(c).edit()
-                    .putString("values", writeValues(v).toString())
-                    .putString("preset", presetId)
-                    .putInt("quality", quality)
-                    .putInt("fps2", fps)
-                    .putBoolean("gyro", gyro)
-                    .putBoolean("scroll", scroll)
-                    .putBoolean("saver", saver)
-                    .putFloat("parallax", parallax)
-                    .putLong("stamp", System.nanoTime())
-                    .apply();
+            return writeValues(v) + "|" + presetId + "|" + quality + "|" + fps + "|" + gyro + "|" + scroll + "|" + saver + "|" + parallax;
         } catch (JSONException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private SharedPreferences.Editor write(SharedPreferences.Editor e, String k) {
+        try {
+            return e.putString(k + "values", writeValues(v).toString())
+                    .putString(k + "preset", presetId)
+                    .putInt(k + "quality", quality)
+                    .putInt(k + "fps2", fps)
+                    .putBoolean(k + "gyro", gyro)
+                    .putBoolean(k + "scroll", scroll)
+                    .putBoolean(k + "saver", saver)
+                    .putFloat(k + "parallax", parallax);
+        } catch (JSONException ex) {
+            throw new IllegalStateException(ex);
         }
     }
 

@@ -194,6 +194,8 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         super.onCreate(state);
         Ui.init(this);
         p.load(this);
+        // Mise à jour depuis la 2.1 : le fond d'écran montrait les réglages de l'app, ils deviennent la version appliquée.
+        if (!Params.prefs(this).contains("a.values")) p.publish(this);
         keepFraming = Params.prefs(this).getBoolean("keepFraming", false);
         accent = p.accent();
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
@@ -1172,6 +1174,7 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     private void saveSoon() {
         handler.removeCallbacks(saver);
         handler.postDelayed(saver, 250);
+        updateApplyButton();
     }
 
     private void flushSave() {
@@ -1202,7 +1205,7 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     }
 
     private void updateApplyButton() {
-        if (active) {
+        if (active && !p.differsFromApplied(this)) {
             applyBtn.setText(R.string.applied);
             applyBtn.setTextColor(Ui.INK);
             applyBtn.setBackground(Ui.ripple(Ui.shape(0x73000000, 23, accent), 23));
@@ -1273,9 +1276,11 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     }
 
     private void apply() {
-        flushSave();
+        handler.removeCallbacks(saver);
+        p.publish(this);
         if (active) {
-            Toast.makeText(this, R.string.applied_toast, Toast.LENGTH_LONG).show();
+            updateApplyButton();
+            Toast.makeText(this, R.string.applied_toast, Toast.LENGTH_SHORT).show();
             return;
         }
         Intent direct = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)

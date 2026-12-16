@@ -52,7 +52,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
             Context c = BlackHoleWallpaperService.this;
             setTouchEventsEnabled(false);
             setOffsetNotificationsEnabled(true);
-            params.load(c);
+            params.load(c, true);
             renderer = new BlackHoleRenderer(c);
             // Réglages d'essai : seulement dans une version de débogage.
             boolean debuggable = (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -127,7 +127,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
         @Override
         public void onSharedPreferenceChanged(SharedPreferences p, String key) {
             if (!"stamp".equals(key)) return;          // une seule mise à jour par enregistrement
-            params.load(BlackHoleWallpaperService.this);
+            params.load(BlackHoleWallpaperService.this, true);
             applyOptions();
             if (Build.VERSION.SDK_INT >= 27) notifyColorsChanged();
         }

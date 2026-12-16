@@ -46,7 +46,7 @@ et n'envoie rien sur internet.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.1.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.1).
+1. Télécharger [`TrouNoir-2.2.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.2).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
 
