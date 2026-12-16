@@ -100,7 +100,7 @@
     <string name="q_ultra">Ultra</string>
     <string name="o_quality_help">Auto ajuste la finesse de l\'image pour rester fluide sur votre téléphone. Ultra calcule chaque pixel de l\'écran et demande une puce graphique puissante.</string>
     <string name="o_fps">Images par seconde</string>
-    <string name="o_fps_help">Le mouvement est lent : 30 images par seconde suffisent et ménagent la batterie.</string>
+    <string name="o_fps_help">Le mouvement est lent : 20 images par seconde suffisent et ménagent la batterie.</string>
     <string name="o_motion">Mouvement</string>
     <string name="o_gyro">Bouger quand j\'incline le téléphone</string>
     <string name="o_parallax">Amplitude du mouvement</string>

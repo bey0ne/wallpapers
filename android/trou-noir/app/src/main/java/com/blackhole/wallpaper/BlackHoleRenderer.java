@@ -57,7 +57,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private volatile HashMap<String, float[]> params = new HashMap<>();
     /** 0 automatique, 1 éco … 4 ultra. */
     volatile int quality;
-    volatile int fps = 30;
+    volatile int fps = 20;
     volatile boolean lowPower;
     /** Parallaxe visée, -1..1 (capteurs et défilement des écrans d'accueil). */
     volatile float tiltX, tiltY;
@@ -563,18 +563,22 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    /** Qualité automatique : la résolution de rendu suit ce que la puce graphique encaisse. */
+    /**
+     * Qualité automatique : la résolution suit ce que la puce graphique encaisse, en lui laissant au moins la
+     * moitié de son temps libre (batterie, chauffe). Une montée n'a lieu que si le coût prévu reste raisonnable.
+     */
     private void adapt(float ms) {
         float budget = 1000f / (fps <= 0 ? 60 : fps);
         if (hold > 0) hold--;
-        if (ms > budget * 0.70f) {
+        float next = autoLevel < AUTO_SCALE.length - 1 ? AUTO_SCALE[autoLevel + 1] / AUTO_SCALE[autoLevel] : 99f;
+        if (ms > budget * 0.50f) {
             fast = 0;
             if (++slow >= 2 && autoLevel > 0) {
                 autoLevel--;
                 slow = 0;
                 hold = 40;                      // pas de remontée avant une quinzaine de secondes
             }
-        } else if (ms < budget * 0.30f) {
+        } else if (ms * next * next < budget * 0.40f) {
             slow = 0;
             if (++fast >= 4 && hold == 0 && autoLevel < AUTO_SCALE.length - 1) {
                 autoLevel++;

@@ -37,7 +37,7 @@ version dans « Mes créations ».
 - **Annuler**, **revenir au modèle d'origine** et **tirage au hasard** (une palette harmonieuse
   à chaque fois).
 - **Mes créations** : enregistrer ses réglages avec leur vignette, les renommer, les supprimer.
-- **Options** : qualité de l'image (Auto s'adapte au téléphone), 20, 30 ou 60 images par seconde,
+- **Options** : qualité de l'image (Auto s'adapte au téléphone), 20 (par défaut), 30 ou 60 images par seconde,
   léger mouvement quand on incline le téléphone, suivi du défilement des écrans d'accueil,
   ralentissement en mode économie d'énergie.
 
@@ -46,7 +46,7 @@ et n'envoie rien sur internet.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.0.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.0).
+1. Télécharger [`TrouNoir-2.1.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.1).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
 

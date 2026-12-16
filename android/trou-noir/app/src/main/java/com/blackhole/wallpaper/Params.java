@@ -35,7 +35,7 @@ final class Params {
     final HashMap<String, float[]> v = new HashMap<>();
     String presetId = "interstellar";
     int quality = 0;          // 0 automatique, 1 éco, 2 équilibré, 3 élevé, 4 ultra
-    int fps = 30;             // 0 = cadence de l'écran
+    int fps = 20;             // 0 = cadence de l'écran
     boolean gyro = true;
     boolean scroll = true;
     boolean saver = true;
@@ -207,7 +207,9 @@ final class Params {
             }
         }
         quality = p.getInt("quality", 0);
-        fps = p.getInt("fps", 30);
+        // Version 2.1 : 20 images par seconde par défaut. L'ancien défaut (30) passe à 20, un autre choix reste.
+        int old = p.getInt("fps", 30);
+        fps = p.contains("fps2") ? p.getInt("fps2", 20) : old == 30 ? 20 : old;
         gyro = p.getBoolean("gyro", true);
         scroll = p.getBoolean("scroll", true);
         saver = p.getBoolean("saver", true);
@@ -220,7 +222,7 @@ final class Params {
                     .putString("values", writeValues(v).toString())
                     .putString("preset", presetId)
                     .putInt("quality", quality)
-                    .putInt("fps", fps)
+                    .putInt("fps2", fps)
                     .putBoolean("gyro", gyro)
                     .putBoolean("scroll", scroll)
                     .putBoolean("saver", saver)
