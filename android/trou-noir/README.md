@@ -46,12 +46,14 @@ et n'envoie rien sur internet.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.2.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.2).
+1. Télécharger [`TrouNoir-2.6.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.6).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
 
 Android 8.0 ou plus récent, avec OpenGL ES 3.0 (presque tous les téléphones depuis 2015). Si
 l'animation saccade sur un vieux téléphone, choisir **Éco** dans Options → Qualité de l'image.
+
+Sur PC, la même chose existe pour Wallpaper Engine : [pc/trou-noir](../../pc/trou-noir).
 
 ## Compiler
 
@@ -72,7 +74,16 @@ est présent à la racine : celui de l'auteur reste sur son ordinateur et ne doi
   suivie le long du rayon pour un rendu net sans scintillement.
 - **Disque d'accrétion** : profil de température de Novikov-Thorne, décalage vers le rouge
   gravitationnel et effet Doppler relativiste, anneaux en rotation différentielle qui font un
-  nombre entier de tours en une heure (boucle parfaite).
+  nombre entier de tours en une heure (boucle parfaite). Le disque a une vraie épaisseur (profil
+  vertical gaussien) : chaque rayon le traverse en cellules dont la masse de gaz est intégrée, ce
+  qui le garde juste sous tous les angles, jusqu'à la vue pile par la tranche.
+  Une cellule longue (vue rasante) lit ses textures adoucies sur toute sa longueur ; le détail
+  ainsi perdu est suivi, et l'éclat des filaments, des amas et de la poussière y est pris en
+  moyenne sur le motif net : la bande reste uniforme, sans taches sombres.
+- **Gaz en relief** : le gaz dense gonfle, l'épaisseur du disque suit ses amas, et il est assez
+  opaque pour cacher ce qui passe derrière : il forme des nuages. La lumière sort de la profondeur
+  où le gaz devient opaque, et ses motifs changent avec la hauteur dans le disque. Le réglage
+  **Épaisseur** (onglet Disque) affine le disque si on le regarde presque par la tranche.
 - **Image** : rendu HDR en virgule flottante (repli en 10 bits sur les puces qui ne savent pas
   faire), halo lumineux en 7 niveaux, courbe de couleurs ACES, vignettage et grain.
 - **Qualité automatique** : l'app mesure le temps de calcul de chaque image et ajuste la finesse

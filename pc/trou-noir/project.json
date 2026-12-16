@@ -1,0 +1,612 @@
+{
+	"contentrating": "Everyone",
+	"description": "Trou noir de Schwarzschild calculé en temps réel : la lumière suit sa vraie trajectoire courbée, devant la Voie lactée. 13 modèles, cadrage, disque, lumière, ciel et couleurs réglables. Même rendu que l'app Android.",
+	"file": "index.html",
+	"preview": "preview.jpg",
+	"tags": [
+		"Sci-Fi"
+	],
+	"title": "Trou Noir",
+	"type": "web",
+	"visibility": "private",
+	"general": {
+		"properties": {
+			"preset": {
+				"order": 0,
+				"text": "Modèle",
+				"type": "combo",
+				"value": 0,
+				"options": [
+					{
+						"label": "Interstellar",
+						"value": 0
+					},
+					{
+						"label": "Brasier",
+						"value": 1
+					},
+					{
+						"label": "Voie lactée",
+						"value": 2
+					},
+					{
+						"label": "Quasar bleu",
+						"value": 3
+					},
+					{
+						"label": "Néon Synthwave",
+						"value": 4
+					},
+					{
+						"label": "Supernova rouge",
+						"value": 5
+					},
+					{
+						"label": "Aurore émeraude",
+						"value": 6
+					},
+					{
+						"label": "Anneaux d'or",
+						"value": 7
+					},
+					{
+						"label": "Nébuleuse rose",
+						"value": 8
+					},
+					{
+						"label": "Glace",
+						"value": 9
+					},
+					{
+						"label": "Éclipse",
+						"value": 10
+					},
+					{
+						"label": "Monochrome",
+						"value": 11
+					},
+					{
+						"label": "Void OLED",
+						"value": 12
+					}
+				]
+			},
+			"note": {
+				"order": 1,
+				"text": "Les réglages suivants s'ajoutent au modèle : 0 le laisse tel quel.",
+				"type": "text"
+			},
+			"h_Cadrage": {
+				"order": 2,
+				"text": "<b>Cadrage</b>",
+				"type": "text"
+			},
+			"size": {
+				"order": 3,
+				"text": "Taille (%)",
+				"type": "slider",
+				"min": -190,
+				"max": 190,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"posX": {
+				"order": 4,
+				"text": "Position horizontale (%)",
+				"type": "slider",
+				"min": -200,
+				"max": 200,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"posY": {
+				"order": 5,
+				"text": "Position verticale (%)",
+				"type": "slider",
+				"min": -200,
+				"max": 200,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"tilt": {
+				"order": 6,
+				"text": "Inclinaison (°)",
+				"type": "slider",
+				"min": -178,
+				"max": 178,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"roll": {
+				"order": 7,
+				"text": "Rotation (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"azimuth": {
+				"order": 8,
+				"text": "Angle de vue (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"drift": {
+				"order": 9,
+				"text": "Rotation lente de la caméra (°/s)",
+				"type": "slider",
+				"min": -6,
+				"max": 6,
+				"step": 0.05,
+				"precision": 2,
+				"value": 0,
+				"editable": true
+			},
+			"h_Disque": {
+				"order": 10,
+				"text": "<b>Disque</b>",
+				"type": "text"
+			},
+			"outer": {
+				"order": 11,
+				"text": "Rayon externe",
+				"type": "slider",
+				"min": -21.5,
+				"max": 21.5,
+				"step": 0.1,
+				"precision": 1,
+				"value": 0,
+				"editable": true
+			},
+			"inner": {
+				"order": 12,
+				"text": "Rayon interne",
+				"type": "slider",
+				"min": -4.4,
+				"max": 4.4,
+				"step": 0.1,
+				"precision": 1,
+				"value": 0,
+				"editable": true
+			},
+			"thick": {
+				"order": 13,
+				"text": "Épaisseur (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"speed": {
+				"order": 14,
+				"text": "Vitesse de rotation (%)",
+				"type": "slider",
+				"min": -500,
+				"max": 500,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"turb": {
+				"order": 15,
+				"text": "Turbulence (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"dust": {
+				"order": 16,
+				"text": "Poussière (%)",
+				"type": "slider",
+				"min": -120,
+				"max": 120,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"sparks": {
+				"order": 17,
+				"text": "Étincelles (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"doppler": {
+				"order": 18,
+				"text": "Effet Doppler (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"h_Lumière": {
+				"order": 19,
+				"text": "<b>Lumière</b>",
+				"type": "text"
+			},
+			"disk": {
+				"order": 20,
+				"text": "Éclat du disque (%)",
+				"type": "slider",
+				"min": -200,
+				"max": 200,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"exposure": {
+				"order": 21,
+				"text": "Exposition (%)",
+				"type": "slider",
+				"min": -220.00000000000003,
+				"max": 220.00000000000003,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"glow": {
+				"order": 22,
+				"text": "Halo (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"glowSize": {
+				"order": 23,
+				"text": "Taille du halo (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"heat": {
+				"order": 24,
+				"text": "Chaleur du cœur (%)",
+				"type": "slider",
+				"min": -120,
+				"max": 120,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"ring": {
+				"order": 25,
+				"text": "Anneau de photons (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"lens": {
+				"order": 26,
+				"text": "Lentille gravitationnelle (%)",
+				"type": "slider",
+				"min": -125,
+				"max": 125,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"jets": {
+				"order": 27,
+				"text": "Jets (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"contrast": {
+				"order": 28,
+				"text": "Contraste (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"sat": {
+				"order": 29,
+				"text": "Saturation (%)",
+				"type": "slider",
+				"min": -160,
+				"max": 160,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"hue": {
+				"order": 30,
+				"text": "Teinte (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"vignette": {
+				"order": 31,
+				"text": "Vignettage (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"grain": {
+				"order": 32,
+				"text": "Grain (%)",
+				"type": "slider",
+				"min": -100,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"h_Ciel": {
+				"order": 33,
+				"text": "<b>Ciel</b>",
+				"type": "text"
+			},
+			"stars": {
+				"order": 34,
+				"text": "Étoiles (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"milky": {
+				"order": 35,
+				"text": "Voie lactée (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"nebula": {
+				"order": 36,
+				"text": "Nébuleuse (%)",
+				"type": "slider",
+				"min": -150,
+				"max": 150,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"skyYaw": {
+				"order": 37,
+				"text": "Orientation du ciel (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"skyPitch": {
+				"order": 38,
+				"text": "Hauteur du ciel (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"skyRoll": {
+				"order": 39,
+				"text": "Rotation du ciel (°)",
+				"type": "slider",
+				"min": -180,
+				"max": 180,
+				"step": 1,
+				"precision": 0,
+				"value": 0,
+				"editable": true
+			},
+			"h_couleurs": {
+				"order": 40,
+				"text": "<b>Couleurs</b>",
+				"type": "text"
+			},
+			"customColors": {
+				"order": 41,
+				"text": "Mes couleurs",
+				"type": "bool",
+				"value": false
+			},
+			"col_c1": {
+				"order": 42,
+				"text": "Cœur du disque",
+				"type": "color",
+				"value": "1 0.92 0.8",
+				"condition": "customColors.value == true"
+			},
+			"col_c2": {
+				"order": 43,
+				"text": "Milieu du disque",
+				"type": "color",
+				"value": "1 0.46 0.12",
+				"condition": "customColors.value == true"
+			},
+			"col_c3": {
+				"order": 44,
+				"text": "Bord du disque",
+				"type": "color",
+				"value": "0.62 0.1 0.02",
+				"condition": "customColors.value == true"
+			},
+			"col_neb1": {
+				"order": 45,
+				"text": "Nébuleuse 1",
+				"type": "color",
+				"value": "0.2 0.1 0.4",
+				"condition": "customColors.value == true"
+			},
+			"col_neb2": {
+				"order": 46,
+				"text": "Nébuleuse 2",
+				"type": "color",
+				"value": "0.05 0.25 0.4",
+				"condition": "customColors.value == true"
+			},
+			"col_jetCol": {
+				"order": 47,
+				"text": "Jets",
+				"type": "color",
+				"value": "0.55 0.75 1",
+				"condition": "customColors.value == true"
+			},
+			"col_bg": {
+				"order": 48,
+				"text": "Fond",
+				"type": "color",
+				"value": "0 0 0",
+				"condition": "customColors.value == true"
+			},
+			"h_options": {
+				"order": 49,
+				"text": "<b>Options</b>",
+				"type": "text"
+			},
+			"quality": {
+				"order": 50,
+				"text": "Qualité",
+				"type": "combo",
+				"value": 0,
+				"options": [
+					{
+						"label": "Automatique",
+						"value": 0
+					},
+					{
+						"label": "Éco",
+						"value": 1
+					},
+					{
+						"label": "Normale",
+						"value": 2
+					},
+					{
+						"label": "Haute",
+						"value": 3
+					},
+					{
+						"label": "Ultra",
+						"value": 4
+					}
+				]
+			},
+			"fps": {
+				"order": 51,
+				"text": "Images par seconde",
+				"type": "combo",
+				"value": 30,
+				"options": [
+					{
+						"label": "20",
+						"value": 20
+					},
+					{
+						"label": "30",
+						"value": 30
+					},
+					{
+						"label": "60",
+						"value": 60
+					}
+				]
+			},
+			"alive": {
+				"order": 52,
+				"text": "Caméra vivante (tourne lentement autour)",
+				"type": "bool",
+				"value": true
+			},
+			"mouse": {
+				"order": 53,
+				"text": "Suivre la souris",
+				"type": "bool",
+				"value": true
+			},
+			"mouseStrength": {
+				"order": 54,
+				"text": "Force du mouvement à la souris (%)",
+				"type": "slider",
+				"min": 0,
+				"max": 100,
+				"step": 1,
+				"precision": 0,
+				"value": 60,
+				"editable": true,
+				"condition": "mouse.value == true"
+			}
+		}
+	}
+}

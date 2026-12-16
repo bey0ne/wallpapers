@@ -28,7 +28,7 @@ import javax.microedition.khronos.opengles.GL10;
 final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "TrouNoir";
     private static final double LOOP_SECONDS = 3600.0;
-    /** Par niveau de qualité : échelle de rendu, pas d'intégration, octaves de bruit, nappes du disque. */
+    /** Par niveau de qualité : échelle de rendu, pas d'intégration, octaves de bruit, cellules par traversée du disque. */
     private static final float[][] QUALITY = {{0.50f, 8, 3, 1}, {0.62f, 10, 3, 3}, {0.75f, 12, 4, 3}, {1.00f, 14, 5, 3}};
     /** Qualité automatique : plafonnée sous la pleine définition, pour ménager batterie et température. */
     private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f, 0.87f};
