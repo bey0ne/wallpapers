@@ -98,7 +98,8 @@
     <string name="q_mid">Moyenne</string>
     <string name="q_high">Haute</string>
     <string name="q_ultra">Ultra</string>
-    <string name="o_quality_help">Auto ajuste la finesse de l\'image pour rester fluide sur votre téléphone. Ultra calcule chaque pixel de l\'écran et demande une puce graphique puissante.</string>
+    <string name="o_quality_help">Auto mesure une fois ce que la puce graphique de votre téléphone tient à pleine vitesse, puis choisit la finesse qui lui laisse de la marge. Il baisse d\'un cran si le téléphone chauffe. Ultra calcule chaque pixel de l\'écran.</string>
+    <string name="o_quality_auto">Sur ce téléphone, Auto calcule le fond d\'écran en %1$d × %2$d points.</string>
     <string name="o_fps">Images par seconde</string>
     <string name="o_fps_help">Le mouvement est lent : 20 images par seconde suffisent et ménagent la batterie.</string>
     <string name="o_motion">Mouvement</string>

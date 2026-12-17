@@ -19,7 +19,7 @@ Android en vraies applis de fond d'écran animé. Chaque dossier a son propre RE
 
 | | |
 | --- | --- |
-| <img src="android/trou-noir/apercu/banniere.jpg" width="320" alt="Trou Noir"> | **[Trou Noir](android/trou-noir)**<br>Un trou noir dont la lumière suit sa vraie trajectoire courbée, devant la Voie lactée. 13 modèles, position, taille, angle et couleurs réglables.<br>[Télécharger l'APK](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.7) |
+| <img src="android/trou-noir/apercu/banniere.jpg" width="320" alt="Trou Noir"> | **[Trou Noir](android/trou-noir)**<br>Un trou noir dont la lumière suit sa vraie trajectoire courbée, devant la Voie lactée. 13 modèles, position, taille, angle et couleurs réglables.<br>[Télécharger l'APK](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.8) |
 | <img src="android/lorenz-chaos/app/src/main/res/drawable-nodpi/thumb.png" width="320" alt="Lorenz Chaos pour Android"> | **[Lorenz Chaos](android/lorenz-chaos)**<br>La version téléphone de Lorenz Chaos : on la fait tourner du doigt, elle réagit au gyroscope et aux secousses.<br>[Télécharger l'APK](https://github.com/bey0ne/wallpapers/releases/download/lorenz-chaos-android/lorenz-chaos.apk) |
 
 **Installer** : télécharger l'APK sur le téléphone, l'ouvrir et autoriser l'installation, puis

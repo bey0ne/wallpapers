@@ -1453,6 +1453,8 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
             optionsChanged();
         }));
         c.addView(note(getString(R.string.o_quality_help)));
+        int autoW = Params.prefs(this).getInt("autoW", 0), autoH = Params.prefs(this).getInt("autoH", 0);
+        if (autoW > 0 && autoH > 0) c.addView(note(getString(R.string.o_quality_auto, autoW, autoH)));
 
         c.addView(heading(R.string.o_fps));
         int fpsIndex = p.fps <= 20 && p.fps > 0 ? 0 : p.fps == 30 ? 1 : 2;

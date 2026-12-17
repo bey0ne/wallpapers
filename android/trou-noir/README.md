@@ -51,7 +51,7 @@ savoir si une nouvelle version existe, et n'envoie rien sur vous.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.7.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.7).
+1. Télécharger [`TrouNoir-2.8.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.8).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
 
@@ -106,8 +106,12 @@ prévient et ne publie rien.
   **Épaisseur** (onglet Disque) affine le disque si on le regarde presque par la tranche.
 - **Image** : rendu HDR en virgule flottante (repli en 10 bits sur les puces qui ne savent pas
   faire), halo lumineux en 7 niveaux, courbe de couleurs ACES, vignettage et grain.
-- **Qualité automatique** : l'app mesure le temps de calcul de chaque image et ajuste la finesse
-  du rendu pour rester fluide.
+- **Qualité automatique** : une puce de téléphone règle sa fréquence sur sa charge, et un fond
+  d'écran léger la laisse au ralenti : chronométrer l'image à ce moment-là la ferait croire lente.
+  L'app mesure donc une fois ce que la puce tient à pleine vitesse (une courte rafale d'images, à
+  chaque niveau), garde le plus fin dont l'image prend au plus 30 % du temps entre deux images, et
+  baisse d'un cran si Android prévoit que le téléphone va chauffer (API thermique) ou si les images
+  prennent du retard.
 - Les shaders (`app/src/main/assets/shaders/`) sont partagés tels quels avec un banc d'essai WebGL 2
   (`tools/harness/`), qui sert à produire les vignettes et les images de cette page dans Chrome.
 

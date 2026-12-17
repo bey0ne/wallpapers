@@ -2,6 +2,7 @@ package com.blackhole.wallpaper;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
@@ -10,6 +11,8 @@ import android.graphics.Rect;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
+import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.io.IOException;
@@ -32,6 +35,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private static final float[][] QUALITY = {{0.50f, 8, 3, 1}, {0.62f, 10, 3, 3}, {0.75f, 12, 4, 3}, {1.00f, 14, 5, 3}};
     /** Qualité automatique : plafonnée sous la pleine définition, pour ménager batterie et température. */
     private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f, 0.87f};
+    /** Qualité automatique : part de la puissance maximale de la puce graphique laissée au fond d'écran. */
+    private static final float GPU_SHARE = 0.30f;
 
     private static final class Program {
         int id;
@@ -89,7 +94,11 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private long lastNanos;
     private int frame, tick;
     private float px, py;
-    private int autoLevel = 2, slow, fast, hold;
+    private int autoLevel = 2;
+    // qualité automatique (voir calibrate) : niveau mesuré à pleine vitesse (-1 : pas encore), plafonds du moment
+    private String gpuName = "";
+    private int capLevel = -1, capFps = -1, heatCap = 99, lateCap = 99, late, lateHold;
+    private long heatAt;
 
     private final HashMap<String, float[]> computed = new HashMap<>();
     private final float[] cRes = new float[2], cOutRes = new float[2], cPar = new float[2], cTexel = new float[2];
@@ -162,7 +171,9 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             GLES30.glDisable(GLES30.GL_DITHER);
             error = null;
             ready = true;
-            Log.i(TAG, "prêt : " + GLES30.glGetString(GLES30.GL_RENDERER) + (floatTargets ? ", HDR flottant" : ", HDR 10 bits")
+            gpuName = String.valueOf(GLES30.glGetString(GLES30.GL_RENDERER));
+            capLevel = -1;                              // nouveau contexte : la mesure de la puce est relue
+            Log.i(TAG, "prêt : " + gpuName + (floatTargets ? ", HDR flottant" : ", HDR 10 bits")
                     + ", ciel " + (int) skyW + " px");
         } catch (IOException | RuntimeException e) {
             error = String.valueOf(e.getMessage());
@@ -172,6 +183,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
+        if (Math.max(1, width) != outW || Math.max(1, height) != outH) capLevel = -1;     // autre écran : autre mesure
         outW = Math.max(1, width);
         outH = Math.max(1, height);
     }
@@ -491,18 +503,6 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         px += (tiltX - px) * k;
         py += (tiltY - py) * k;
 
-        // --- qualité : échelle de rendu rapportée à un écran de 1080 px de large
-        int q = lowPower ? 1 : quality;
-        float scale;
-        float[] lvl;
-        if (q <= 0) {
-            scale = AUTO_SCALE[autoLevel];
-            lvl = QUALITY[scale <= 0.5f ? 0 : scale < 0.75f ? 1 : scale < 0.87f ? 2 : 3];
-        } else {
-            lvl = QUALITY[Math.min(q, QUALITY.length) - 1];
-            scale = lvl[0];
-        }
-        scale *= Math.min(1f, 1080f / Math.min(outW, outH));
         cPar[0] = px;
         cPar[1] = py;
         cFrame[0] = frame % 1024;
@@ -518,9 +518,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             vx = Math.round(r[0] * outW);
             vy = outH - Math.round(r[1] * outH) - vh;
         }
-        float frac = Math.max(0.1f, Math.min(1f, resFrac));
-        int sw = Math.max(16, Math.round(outW * frac * scale)), sh = Math.max(16, Math.round(outH * frac * scale));
 
+        int q = lowPower ? 1 : quality;
         boolean measure = frame % 24 == 0;
         try {
             Capture cap = pendingCapture;
@@ -529,6 +528,30 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 takeCapture(cap);
                 measure = false;
             }
+            if (q <= 0 && (capLevel < 0 || capFps != fps)) {     // qualité automatique : la puce est mesurée une fois
+                capFps = fps;
+                capLevel = loadCalibration();
+                if (capLevel < 0) capLevel = calibrate(pr, full, vx, vy, vw, vh);
+                heatCap = lateCap = AUTO_SCALE.length - 1;
+                late = lateHold = 0;
+                measure = false;
+            }
+            // --- qualité : échelle de rendu rapportée à un écran de 1080 px de large
+            float scale;
+            float[] lvl;
+            if (q <= 0) {
+                watchHeat();
+                autoLevel = Math.max(0, Math.min(capLevel, Math.min(heatCap, lateCap)));
+                scale = AUTO_SCALE[autoLevel];
+                lvl = QUALITY[qualityIndex(scale)];
+            } else {
+                lvl = QUALITY[Math.min(q, QUALITY.length) - 1];
+                scale = lvl[0];
+            }
+            scale *= Math.min(1f, 1080f / Math.min(outW, outH));
+            float frac = Math.max(0.1f, Math.min(1f, resFrac));
+            int sw = Math.max(16, Math.round(outW * frac * scale)), sh = Math.max(16, Math.round(outH * frac * scale));
+
             long t0 = 0;
             if (measure) {
                 GLES30.glFinish();
@@ -546,6 +569,13 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 statMs = (System.nanoTime() - t0) * 1e-6f;
                 if (q <= 0) adapt(statMs);
             }
+            statW = sw;
+            statH = sh;
+            statFloat = floatTargets;
+            if (frame % 300 == 0 && Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "rendu " + sw + "x" + sh + " dans " + vw + "x" + vh + ", " + statMs + " ms, niveau auto " + autoLevel
+                        + " (mesuré " + capLevel + ")");
+            }
         } catch (RuntimeException e) {
             error = String.valueOf(e.getMessage());
             ready = false;
@@ -553,40 +583,109 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             downT = new Target[0];
             upT = new Target[0];
             Log.e(TAG, "rendu impossible", e);
-            return;
-        }
-        statW = sw;
-        statH = sh;
-        statFloat = floatTargets;
-        if (frame % 300 == 0 && Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "rendu " + sw + "x" + sh + " dans " + vw + "x" + vh + ", " + statMs + " ms, niveau auto " + autoLevel);
         }
     }
 
+    private static int qualityIndex(float scale) {
+        return scale <= 0.5f ? 0 : scale < 0.75f ? 1 : scale < 0.87f ? 2 : 3;
+    }
+
     /**
-     * Qualité automatique : la résolution suit ce que la puce graphique encaisse, en lui laissant au moins la
-     * moitié de son temps libre (batterie, chauffe). Une montée n'a lieu que si le coût prévu reste raisonnable.
+     * Qualité automatique : ce que la puce graphique tient à pleine vitesse.
+     *
+     * Une puce de téléphone règle sa fréquence sur sa charge (DVFS). Sous un fond d'écran léger, elle reste au plus
+     * bas, et une image y prend longtemps même sur une puce puissante : 26 ms à 222 MHz sur un Adreno 840, qui
+     * monte à 1,2 GHz. Chronométrer à la fréquence du moment juge donc la puce sur son repos, et d'autant plus
+     * sévèrement qu'elle est puissante. On la mesure plutôt chargée : une courte rafale d'images (sa fréquence
+     * monte en quelques dizaines de millisecondes), du niveau le plus fin vers le plus grossier, chacun en trois
+     * images dont on garde la plus rapide. Le premier niveau dont l'image tient dans GPU_SHARE de l'intervalle entre
+     * deux images est retenu : la puce garde alors l'essentiel de sa puissance libre et retombe à une fréquence
+     * modérée. Mesure faite une fois par puce, taille d'écran, cadence et version de l'app, puis gardée.
+     */
+    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh) {
+        long start = System.nanoTime();
+        float period = 1000f / (fps <= 0 ? 60 : fps), target = GPU_SHARE * period;
+        int top = AUTO_SCALE.length - 1, chosen = 0;
+        StringBuilder log = new StringBuilder();
+        for (int i = 0; i < 8 && System.nanoTime() - start < 300_000_000L; i++) timedFrame(pr, top, full, vx, vy, vw, vh);
+        for (int level = top; level >= 0; level--) {
+            float best = Float.MAX_VALUE;
+            for (int i = 0; i < 3; i++) best = Math.min(best, timedFrame(pr, level, full, vx, vy, vw, vh));
+            log.append(' ').append(level).append(" : ").append(Math.round(best * 10f) / 10f).append(" ms,");
+            if (best <= target) {
+                chosen = level;
+                break;
+            }
+            if (System.nanoTime() - start > 1_500_000_000L) break;     // puce lente : le niveau le plus bas
+        }
+        saveCalibration(chosen);
+        Log.i(TAG, "qualité auto : niveau " + chosen + " pour " + gpuName + " en " + outW + "x" + outH + " à " + fps
+                + " images/s (cible " + Math.round(target * 10f) / 10f + " ms) :" + log + " mesure "
+                + (System.nanoTime() - start) / 1_000_000L + " ms");
+        return chosen;
+    }
+
+    /** Une image complète à ce niveau, chronométrée jusqu'à sa fin. */
+    private float timedFrame(HashMap<String, float[]> pr, int level, boolean full, int vx, int vy, int vw, int vh) {
+        float scale = AUTO_SCALE[level] * Math.min(1f, 1080f / Math.min(outW, outH));
+        int sw = Math.max(16, Math.round(outW * scale)), sh = Math.max(16, Math.round(outH * scale));
+        GLES30.glFinish();
+        long t0 = System.nanoTime();
+        pipeline(pr, QUALITY[qualityIndex(AUTO_SCALE[level])], sw, sh, vx, vy, vw, vh);
+        GLES30.glFinish();
+        return (System.nanoTime() - t0) * 1e-6f;
+    }
+
+    private String calibrationKey() {
+        return "auto." + gpuName + "|" + outW + "x" + outH + "|" + (fps <= 0 ? 60 : fps) + "|" + Updater.installedVersion(ctx);
+    }
+
+    private int loadCalibration() {
+        return Params.prefs(ctx).getInt(calibrationKey(), -1);
+    }
+
+    /** Garde la mesure ; celles d'une autre version de l'app sont effacées. */
+    private void saveCalibration(int level) {
+        SharedPreferences p = Params.prefs(ctx);
+        SharedPreferences.Editor e = p.edit();
+        String version = "|" + Updater.installedVersion(ctx);
+        for (String k : p.getAll().keySet()) if (k.startsWith("auto.") && k.contains("|") && !k.endsWith(version)) e.remove(k);
+        float scale = AUTO_SCALE[level] * Math.min(1f, 1080f / Math.min(outW, outH));
+        e.putInt(calibrationKey(), level)
+                .putInt("autoW", Math.max(16, Math.round(outW * scale)))
+                .putInt("autoH", Math.max(16, Math.round(outH * scale)))
+                .apply();
+    }
+
+    /** Chaleur : si Android prévoit de devoir ralentir la puce (API thermique), un ou deux niveaux de moins. */
+    private void watchHeat() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        long now = System.nanoTime();
+        if (heatAt != 0 && now - heatAt < 10_000_000_000L) return;     // l'API n'aime pas être interrogée souvent
+        heatAt = now;
+        PowerManager pm = ctx.getSystemService(PowerManager.class);
+        if (pm == null) return;
+        float h = pm.getThermalHeadroom(10);
+        if (Float.isNaN(h)) return;
+        heatCap = h >= 0.95f ? capLevel - 2 : h >= 0.85f ? capLevel - 1 : AUTO_SCALE.length - 1;
+    }
+
+    /**
+     * Garde-fou : la fréquence aurait dû monter si la charge le demandait ; si les images restent en retard (plus de
+     * 90 % de l'intervalle, trois mesures de suite), la puce n'y arrive pas (bridée, ou mesure trompée) : un niveau
+     * de moins, pour quelques minutes.
      */
     private void adapt(float ms) {
-        float budget = 1000f / (fps <= 0 ? 60 : fps);
-        if (hold > 0) hold--;
-        float next = autoLevel < AUTO_SCALE.length - 1 ? AUTO_SCALE[autoLevel + 1] / AUTO_SCALE[autoLevel] : 99f;
-        if (ms > budget * 0.50f) {
-            fast = 0;
-            if (++slow >= 2 && autoLevel > 0) {
-                autoLevel--;
-                slow = 0;
-                hold = 40;                      // pas de remontée avant une quinzaine de secondes
-            }
-        } else if (ms * next * next < budget * 0.40f) {
-            slow = 0;
-            if (++fast >= 4 && hold == 0 && autoLevel < AUTO_SCALE.length - 1) {
-                autoLevel++;
-                fast = 0;
+        float period = 1000f / (fps <= 0 ? 60 : fps);
+        if (ms > 0.9f * period) {
+            if (++late >= 3) {
+                lateCap = Math.max(0, autoLevel - 1);
+                lateHold = 150;
+                late = 0;
             }
         } else {
-            slow = 0;
-            fast = 0;
+            late = 0;
+            if (lateHold > 0 && --lateHold == 0) lateCap = AUTO_SCALE.length - 1;
         }
     }
 }
