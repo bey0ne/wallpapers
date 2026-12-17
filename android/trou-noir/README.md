@@ -41,14 +41,21 @@ version dans « Mes créations ».
   léger mouvement quand on incline le téléphone, suivi du défilement des écrans d'accueil,
   ralentissement en mode économie d'énergie.
 
-Le fond d'écran ne calcule rien quand il n'est pas visible. L'app ne demande aucune autorisation
-et n'envoie rien sur internet.
+- **Mises à jour** : quand une nouvelle version est publiée ici, l'app l'annonce (un bandeau, et une
+  notification envoyée par le fond d'écran, au plus une vérification toutes les 12 h). Un toucher sur
+  **Installer** la télécharge, vérifie son empreinte SHA-256, puis Android demande de confirmer.
+  Réglages et créations sont gardés. Tout se désactive dans Options → Mises à jour.
+
+Le fond d'écran ne calcule rien quand il n'est pas visible. L'app contacte seulement GitHub, pour
+savoir si une nouvelle version existe, et n'envoie rien sur vous.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.6.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.6).
+1. Télécharger [`TrouNoir-2.7.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.7).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
+
+Ensuite, les nouvelles versions se proposent d'elles-mêmes dans l'app.
 
 Android 8.0 ou plus récent, avec OpenGL ES 3.0 (presque tous les téléphones depuis 2015). Si
 l'animation saccade sur un vieux téléphone, choisir **Éco** dans Options → Qualité de l'image.
@@ -66,6 +73,19 @@ Il faut le JDK 17 ou plus récent et le SDK Android 35.
 L'APK sort dans `app/build/outputs/apk/release/`. Il est signé avec la clé de débogage d'Android,
 sauf si un fichier `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`)
 est présent à la racine : celui de l'auteur reste sur son ordinateur et ne doit jamais être publié.
+
+## Publier une version
+
+1. Augmenter `versionCode` et `versionName` dans `app/build.gradle`.
+2. Écrire les nouveautés dans [`notes-de-version.md`](notes-de-version.md).
+3. Pousser sur `main`.
+
+GitHub Actions ([`trou-noir-android.yml`](../../.github/workflows/trou-noir-android.yml)) compile alors
+l'APK, le signe et publie la version `trou-noir-vX.Y` avec `TrouNoir-X.Y.apk` : les téléphones la
+proposent ensuite d'eux-mêmes. Un push qui ne change pas `versionName` ne publie rien. La signature
+vient de quatre secrets du dépôt, à créer une fois (`TROU_NOIR_KEYSTORE` : la clé en base64,
+`TROU_NOIR_STORE_PASSWORD`, `TROU_NOIR_KEY_ALIAS`, `TROU_NOIR_KEY_PASSWORD`) ; sans eux, l'action
+prévient et ne publie rien.
 
 ## Comment ça marche
 

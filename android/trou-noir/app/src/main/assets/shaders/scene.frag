@@ -33,7 +33,7 @@ const float INV32 = 1.0 / 4294967296.0;
 const float KS = 3.0;                     // le disque s'arrête (en douceur) à 3 écarts-types du plan
 const float EK = 0.011109;                // exp(-KS² / 2)
 const float NORM = 2.46054;               // masse du profil vertical sur toute l'épaisseur (en écarts-types)
-const float LF = 0.3;                     // une cellule ne parcourt pas plus de 30 % du rayon local
+const float LF = 0.2;                     // une cellule ne parcourt pas plus de 20 % du rayon local
 const float ROWS0 = 5.0;                  // anneaux par doublement du rayon, première octave
 const float REPS0 = 2.0;                  // répétitions du bruit autour du disque, première octave
 const float TURNS1 = 1336.0;              // tours par boucle au rayon 1 (une orbite en 14 s au rayon 3)
@@ -82,21 +82,26 @@ float erfB(float x) {                      // erreur < 2e-4
     return sign(x) * sqrt(1.0 - exp(-x2 * (1.2732395 + ax) / (1.0 + ax)));
 }
 
-// Cellule dont la hauteur passe de xa à xb (en écarts-types), plus d'un écart-type : la hauteur y varie presque
-// linéairement. Densité moyenne (1 au cœur du plan), profil gaussien ramené à zéro au bord de l'épaisseur.
-// Une cellule plus courte en hauteur est intégrée sur cinq points dans diskCell.
-float cellDensity(float xa, float xb) {
-    float m = 1.2533141 * (erfB(xb * 0.70710678) - erfB(xa * 0.70710678)) / (xb - xa);
-    return max(m - EK, 0.0) * (1.0 / (1.0 - EK));
-}
-
-// Même cellule : part de sa masse dans les couches externes du disque (vers 1,1 à 1,5 écart-type du plan),
-// pondérée par la densité : une cellule qui traverse toute l'épaisseur est surtout faite de cœur.
-float cellHalo(float xa, float xb) {
+// Quart d'une cellule qui traverse plus d'un écart-type de hauteur : la hauteur y passe de a à b (en écarts-types
+// de ce quart), presque linéairement. Densité moyenne (1 au cœur du plan), profil gaussien ramené à zéro au bord de
+// l'épaisseur ; et part de sa masse dans les couches externes (vers 1,1 à 1,5 écart-type du plan), pondérée par la
+// densité. Un quart presque à hauteur constante prend la valeur en son milieu ; un quart tout entier au-delà de
+// 1,5 écart-type, d'un même côté du plan, est tout entier dans les couches externes.
+vec2 quarterMass(float a, float b) {
+    if (abs(b - a) < 0.05) {
+        float m = 0.5 * (a + b);
+        return vec2(max(exp(-0.5 * m * m) - EK, 0.0) * (1.0 / (1.0 - EK)), smoothstep(0.9, 1.7, abs(m)));
+    }
     const float k = 0.70710678;
-    float c1 = erfB(clamp(xb, -1.1, 1.1) * k) - erfB(clamp(xa, -1.1, 1.1) * k);
-    float c2 = erfB(clamp(xb, -1.5, 1.5) * k) - erfB(clamp(xa, -1.5, 1.5) * k);
-    return clamp(1.0 - 0.5 * (c1 + c2) / (erfB(xb * k) - erfB(xa * k)), 0.0, 1.0);
+    float ea = erfB(a * k), eb = erfB(b * k);
+    float dens = max(1.2533141 * (eb - ea) / (b - a) - EK, 0.0) * (1.0 / (1.0 - EK));
+    float halo = 1.0;
+    if (a * b < 0.0 || min(abs(a), abs(b)) < 1.5) {
+        float c1 = erfB(clamp(b, -1.1, 1.1) * k) - erfB(clamp(a, -1.1, 1.1) * k);
+        float c2 = erfB(clamp(b, -1.5, 1.5) * k) - erfB(clamp(a, -1.5, 1.5) * k);
+        halo = clamp(1.0 - 0.5 * (c1 + c2) / (eb - ea), 0.0, 1.0);
+    }
+    return vec2(dens, halo);
 }
 
 // Une cellule longue lit ses textures moyennées sur sa partie visible : le bruit y perd des détails, donc de la
@@ -383,6 +388,11 @@ const float RLF = 0.42;                   // log de s par unité de turbulence e
 const float RCL = 1.5;                    // bruit borné (écarts-types)
 float gSMax = 1.0;                        // s maximal : la traversée du disque va jusqu'à KS écarts-types gonflés
 float gHmax = 1.0;                        // pas d'intégration maximal (hmax), recopié pour le filtre du relief
+// Origine de la chaîne de cellules en cours : 1 si ses bords sont à phi fixe (entrée par la surface du disque, grille,
+// fin de traversée), 0 s'ils sont à distance fixe de la caméra (la caméra est dans l'épaisseur et le rayon y entre
+// dès son départ). Le rayon voisin, dans le même plan, découpe alors ses cellules aux mêmes phi ou aux mêmes
+// distances, ce qui fixe le glissement du point lu d'un pixel à l'autre (voir diskCell).
+float gAnchorPhi = 1.0;
 // Relief en un point du rayon (rayon r, azimut th01 en tours), en écarts-types du bruit, filtré. Le filtre ne
 // dépend que de l'état local du rayon (vq = v / u, angle sphi, écart du rayon voisin jf), jamais du découpage en
 // cellules : un quart de la cellule la plus longue qui puisse commencer ici, ou l'empreinte du pixel si elle est
@@ -486,9 +496,14 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
         float sE = g0 + gv.w + 4.0 * (gv.x + gv.z) + 2.0 * gv.y;
         hf = (q0 + qv.w + 4.0 * (qv.x + qv.z) + 2.0 * qv.y) / max(sE, 1.0e-9);
         G = (pb - pa) * sE * (1.0 / 12.0) * (1.0 / (1.0 - EK));
-    } else {
-        G = (pb - pa) * cellDensity(xa / sv.y, xb / sv.y) / sv.y;
-        hf = cellHalo(xa / sv.y, xb / sv.y);
+    } else {                                     // quart par quart, chacun avec l'échelle de son relief : une seule
+        vec4 ss = 0.5 * (vec4(s0, sv.xyz) + sv); // échelle, prise au milieu, oubliait le gaz gonflé vers les bouts
+        vec2 m1 = quarterMass(xa / ss.x, X.x / ss.x), m2 = quarterMass(X.x / ss.y, X.y / ss.y),
+             m3 = quarterMass(X.y / ss.z, X.z / ss.z), m4 = quarterMass(X.z / ss.w, X.w / ss.w);
+        vec4 gq = vec4(m1.x, m2.x, m3.x, m4.x) / ss;
+        float gs = gq.x + gq.y + gq.z + gq.w;
+        G = 0.25 * (pb - pa) * gs;
+        hf = dot(gq, vec4(m1.y, m2.y, m3.y, m4.y)) / max(gs, 1.0e-12);
     }
     if (gW3 < 1.0) G *= mix(1.0, gW3, clamp((pb - gPhi3) / max(pb - pa, 1.0e-6), 0.0, 1.0));
     if (G <= 1.0e-5 * gSig) return;
@@ -540,8 +555,24 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     float fc = (ps - pa) / max(pb - pa, 1.0e-9);
     float xr = (xa + (xc.x + xc.y * fc) * fc) / sAt(s0, sv, fc);
     float dxr = abs((xa + (xc.x + xc.y * f2) * f2) / sAt(s0, sv, f2) - (xa + (xc.x + xc.y * f1) * f1) / sAt(s0, sv, f1)) * (1.0 / 0.9);
-    vec4 s = shadeCell(rc, atan(ph.z, ph.x) / TAU, fp, fth, 0.5 * rv,
-                       0.5 * abs(gNy) * lv * (0.5 + 0.5 * cLim), xr, dxr, colm, haloQ, hf, rA, rB, g, gTurns, gSgn);
+    // Le point lu glisse d'un pixel au suivant ; le motif doit être moyenné au moins sur ce glissement, sinon il est
+    // lu trop rarement et se replie en pointillés (surtout à basse résolution, sous un angle rasant). Rayon voisin
+    // dans le même plan : à phi égal il passe à l'écart ju + (ps - cLo) jv en u ; si la cellule est découpée à phi
+    // fixe, le point lu reste à phi égal (écart entier), sinon à distance égale de la caméra (écart projeté sur le
+    // rayon du disque). Cellule entrée par le bord du disque (rayon fixe) : la partie visible, si elle tient à
+    // cette entrée, la suit. Rayon voisin hors du plan : sa hauteur change de sin(ps) Ny dpsi / sig à phi égal, et
+    // la profondeur visible avec elle (en proportion de la pente de la densité).
+    float dIn = ju + (ps - cLo) * jv;
+    if (ta > 0.0) {
+        vec2 ea = rayAt(pa - cLo, u, v);
+        dIn -= clamp(0.5 * lv / max(ps - pa, 1.0e-6), 0.0, 1.0) * sp.y * (ju + (pa - cLo) * jv) / ea.y;
+    }
+    dIn *= mix(1.0 / (1.0 + vc * vc), 1.0, gAnchorPhi);
+    float dPhiOut = abs(xr / sAt(s0, sv, fc) * sn * gNy * gDpsi * gIsig) * 0.5 * lv;
+    float frS = rc * rc * length(vec2(dIn, sp.y * dPhiOut));
+    float fthS = abs(gNy) * dPhiOut;
+    vec4 s = shadeCell(rc, atan(ph.z, ph.x) / TAU, fp, fth, sqrt(0.25 * rv * rv + frS * frS),
+                       length(vec2(0.5 * abs(gNy) * lv * (0.5 + 0.5 * cLim), fthS)), xr, dxr, colm, haloQ, hf, rA, rB, g, gTurns, gSgn);
     C += T * s.rgb;
     T *= 1.0 - s.a;
 }
@@ -632,6 +663,7 @@ void main() {
         float wk = cam ? hmax : wS;
         float wt = nPass == 1 ? 1.0 : (cam ? wCam : 1.0 - wCam);
         float cen = c0, sNext = s0;
+        gAnchorPhi = sNext > 0.0 ? 1.0 : 0.0;        // traversée qui commence à la caméra : cellules à distance fixe
         int mc = m0;
         u = u0; v = v0; ju = 0.0; jv = jv0;
         float phi = 0.0;
@@ -653,11 +685,14 @@ void main() {
                                  : cen + (floor((phi - cen) / wS + 0.501) + 0.5) * wS;
                 float wq = cellLimit(u, v, hmax, uMinDisk);
                 float cHi = min(min(phi + wq, grid), pEnd);
+                float nextAnchor = cHi < phi + wq - 1.0e-6 ? 1.0 : gAnchorPhi;   // bord : grille ou fin, sinon pas
                 diskCell(Cp, Tp, phi, cHi, smoothstep(1.0, 0.6, wq / wk), u, v, ju, jv);
                 sNext = cHi;
+                gAnchorPhi = nextAnchor;
                 if (cHi > pEnd - 1.0e-4 * wk) {
                     if (cam && merged) mc = 2; else { mc++; cen += PI; }
                     sNext = mc > 1 ? BIG : cen - del;
+                    gAnchorPhi = 1.0;
                 }
                 if (Tp < 0.004) break;
             }

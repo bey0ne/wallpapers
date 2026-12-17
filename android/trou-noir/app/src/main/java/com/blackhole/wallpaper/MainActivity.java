@@ -1,5 +1,6 @@
 package com.blackhole.wallpaper;
 
+import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
@@ -9,8 +10,10 @@ import android.app.WallpaperInfo;
 import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -21,12 +24,15 @@ import android.graphics.Insets;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.net.Uri;
 import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
+import android.text.format.DateUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -179,6 +185,18 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     private double gAccTurn;
 
     private final Runnable saver = () -> p.save(this);
+
+    // mises à jour (voir Updater)
+    static volatile boolean visible;          // l'écran de l'app est affiché : InstallReceiver peut montrer la confirmation
+    private static final int REQ_NOTIF = 7;
+    private Updater.Release update;           // version plus récente que celle installée, ou null
+    private int updPhase;                     // 0 rien en cours, 1 téléchargement, 2 installation
+    private int updProgress;                  // téléchargement, en %
+    private String updError;                  // dernier échec à afficher, ou null
+    private boolean updChecking, updAwaitPermission;
+    private LinearLayout updBanner;
+    private TextView updText, updAction, updClose, updStatus, updButton;
+    private View updLine, updRest;
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -281,6 +299,37 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         renderer.setParams(p.uniforms());
         updateTitle();
         tintChrome();
+
+        update = Updater.known(this);
+        if (update == null) Updater.clearDownloads(this);
+        Updater.listener = status -> handler.post(() -> onInstallResult(status));
+        renderUpdate();
+        handleUpdateIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleUpdateIntent(intent);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Updater.listener = null;
+        super.onDestroy();
     }
 
     @Override
@@ -301,6 +350,12 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         updateApplyButton();
         handler.removeCallbacks(ticker);
         handler.post(ticker);
+        if (updAwaitPermission) {                // retour du réglage « installer des applis » : on continue
+            updAwaitPermission = false;
+            if (getPackageManager().canRequestPackageInstalls()) startDownload();
+        }
+        if (Updater.autoCheck(this) && updPhase == 0 && Updater.due(this, Updater.APP_INTERVAL)) checkNow(false);
+        renderUpdate();
     }
 
     @Override
@@ -427,6 +482,48 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         errorView.setPadding(Ui.dp(28), Ui.dp(28), Ui.dp(28), Ui.dp(28));
         errorView.setVisibility(View.GONE);
         root.addView(errorView, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP));
+
+        // Bandeau des mises à jour, en haut de l'écran : un message, une action, et de quoi le fermer.
+        updBanner = new LinearLayout(this);
+        updBanner.setOrientation(LinearLayout.VERTICAL);
+        updBanner.setBackground(Ui.shape(0xE6000000, 16, Ui.LINE));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(16), Ui.dp(6), Ui.dp(4), Ui.dp(6));
+        updText = Ui.text(this, 13.5f, Ui.INK, Ui.REGULAR);
+        updText.setLineSpacing(Ui.dpf(2.5f), 1f);
+        updText.setMaxLines(3);
+        updText.setPadding(0, Ui.dp(6), 0, Ui.dp(6));
+        updText.setOnClickListener(v -> {
+            if (update != null && updPhase == 0 && updError == null) showUpdateDialog();
+        });
+        row.addView(updText, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        updAction = Ui.text(this, 13.5f, Color.BLACK, Ui.MEDIUM);
+        updAction.setGravity(Gravity.CENTER);
+        updAction.setSingleLine(true);
+        updAction.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
+        updAction.setOnClickListener(v -> onBannerAction());
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(WRAP, Ui.dp(34));
+        al.leftMargin = Ui.dp(10);
+        row.addView(updAction, al);
+        updClose = Ui.text(this, 21f, Ui.ASH, Ui.LIGHT);
+        updClose.setText("\u00D7");
+        updClose.setGravity(Gravity.CENTER);
+        updClose.setContentDescription(getString(R.string.upd_close));
+        updClose.setBackground(Ui.ripple(null, 20));
+        updClose.setOnClickListener(v -> onBannerClose());
+        row.addView(updClose, new LinearLayout.LayoutParams(Ui.dp(42), Ui.dp(42)));
+        updBanner.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout track = new LinearLayout(this);           // avancement du téléchargement
+        track.setPadding(Ui.dp(16), 0, Ui.dp(16), Ui.dp(8));
+        updLine = new View(this);
+        updRest = new View(this);
+        updRest.setBackgroundColor(Ui.LINE);
+        track.addView(updLine, new LinearLayout.LayoutParams(0, Ui.dp(2), 0f));
+        track.addView(updRest, new LinearLayout.LayoutParams(0, Ui.dp(2), 1f));
+        updBanner.addView(track, new LinearLayout.LayoutParams(MATCH, WRAP));
+        updBanner.setVisibility(View.GONE);
+        root.addView(updBanner, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP | Gravity.START));
     }
 
     // ------------------------------------------------------------------------------------------ mise en page
@@ -488,6 +585,13 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         el.topMargin = Math.round(mini.top + mini.height() * 0.25f);
         el.width = landscape ? Math.round(areaR) : MATCH;
         errorView.setLayoutParams(el);
+
+        int bw = Math.min(Ui.dp(390), Math.round(landscape ? areaR - areaL : w - insetLeft - insetRight - Ui.dp(24)));
+        FrameLayout.LayoutParams ul = (FrameLayout.LayoutParams) updBanner.getLayoutParams();
+        ul.width = bw;
+        ul.leftMargin = Math.round(landscape ? (areaL + areaR - bw) / 2f : (w - bw) / 2f);
+        ul.topMargin = insetTop + Ui.dp(10);
+        updBanner.setLayoutParams(ul);
 
         if (animator == null || !animator.isRunning()) renderer.resFrac = expanded ? k : 1f;
         applyAnim();
@@ -559,6 +663,8 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         refreshers.clear();
         tinters.clear();
         infoView = null;
+        updStatus = null;
+        updButton = null;
         View content;
         switch (tab) {
             case 0: content = modelsPage(); break;
@@ -825,6 +931,282 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         updateTitle();
         if (tab == 0) rebuildPage();
         toast(R.string.deleted);
+    }
+
+    // ------------------------------------------------------------------------------------------ mises à jour
+
+    /** Ouverture depuis la notification « nouvelle version » : montrer ses nouveautés. */
+    private void handleUpdateIntent(Intent i) {
+        if (i == null || !i.getBooleanExtra(Updater.EXTRA_SHOW, false)) return;
+        i.removeExtra(Updater.EXTRA_SHOW);
+        Updater.cancelNotifications(this);
+        if (update == null) update = Updater.known(this);
+        if (update != null && updPhase == 0) showUpdateDialog();
+    }
+
+    /** Proposer d'activer les notifications ? Une seule fois, et seulement là où Android le demande (13 et plus). */
+    private boolean askNotif() {
+        return Build.VERSION.SDK_INT >= 33 && Updater.autoCheck(this) && Updater.notifyOn(this) && !Updater.canNotify(this)
+                && !Params.prefs(this).getBoolean("upd.askedNotif", false);
+    }
+
+    private void askNotifPermission(boolean fromSwitch) {
+        if (Build.VERSION.SDK_INT < 33 || Updater.canNotify(this)) return;
+        boolean asked = Params.prefs(this).getBoolean("upd.askedNotif", false);
+        Params.prefs(this).edit().putBoolean("upd.askedNotif", true).apply();
+        if (fromSwitch && asked && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            // refusé pour de bon : Android ne redemandera plus, ce choix se change dans ses réglages
+            try {
+                startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            } catch (ActivityNotFoundException ignored) {
+                // pas d'écran de réglage : rien d'autre à proposer
+            }
+            return;
+        }
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != REQ_NOTIF) return;
+        if (tab == TABS.length - 1) rebuildPage();
+        renderUpdate();
+    }
+
+    private void onBannerAction() {
+        if (updPhase != 0) return;
+        if (updError != null) {
+            updError = null;
+            if (update != null) installUpdate();
+            else checkNow(true);
+        } else if (update != null) {
+            installUpdate();
+        } else if (askNotif()) {
+            askNotifPermission(false);
+        }
+        renderUpdate();
+    }
+
+    private void onBannerClose() {
+        if (updError != null) updError = null;
+        else if (update != null) Params.prefs(this).edit().putString("upd.dismissed", update.version).apply();
+        else Params.prefs(this).edit().putBoolean("upd.askedNotif", true).apply();
+        renderUpdate();
+    }
+
+    /** Vérifie maintenant. Une vérification automatique qui échoue (hors ligne) ne dit rien. */
+    private void checkNow(boolean manual) {
+        if (updChecking || updPhase != 0) return;
+        updChecking = true;
+        if (manual) updError = null;
+        renderUpdate();
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            Updater.Release found = null;
+            boolean failed = false;
+            try {
+                found = Updater.check(app);
+            } catch (IOException e) {
+                failed = true;
+            }
+            Updater.Release r = found;
+            boolean err = failed;
+            handler.post(() -> {
+                updChecking = false;
+                if (err) {
+                    if (manual) updError = getString(R.string.upd_err_net);
+                } else {
+                    update = r;
+                    if (r == null) Updater.clearDownloads(this);
+                    if (manual && r == null) toast(R.string.upd_latest);
+                }
+                renderUpdate();
+            });
+        }, "trou-noir-maj").start();
+    }
+
+    private void showUpdateDialog() {
+        if (update == null) return;
+        Updater.Release r = update;
+        show(new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(getString(R.string.upd_dialog_title, r.version))
+                .setMessage(cleanNotes(r.notes))
+                .setNegativeButton(R.string.upd_later, (d, which) -> {
+                    Params.prefs(this).edit().putString("upd.dismissed", r.version).apply();
+                    renderUpdate();
+                })
+                .setPositiveButton(R.string.upd_install, (d, which) -> installUpdate())
+                .create());
+    }
+
+    /** Les notes de version sont écrites en Markdown pour GitHub : on en garde le texte. */
+    private String cleanNotes(String md) {
+        if (md == null || md.trim().isEmpty()) return getString(R.string.upd_notes_default);
+        String s = md.replace("\r", "")
+                .replaceAll("(?ms)^\\s*\\**Installation\\**\\s*:.*?(?:\\n\\s*\\n|\\z)", "")   // consigne de la page GitHub
+                .replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1")
+                .replace("**", "").replace("`", "")
+                .replaceAll("(?m)^#+\\s*", "")
+                .replaceAll("(?m)^\\s*[-*]\\s+", "\u2022 ")
+                .replaceAll("\n{3,}", "\n\n").trim();
+        return s.length() > 1400 ? s.substring(0, 1400).trim() + "\u2026" : s;
+    }
+
+    /** Installer : Android doit d'abord autoriser Trou Noir à installer des applis (une seule fois). */
+    private void installUpdate() {
+        if (update == null || updPhase != 0) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            show(new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle(R.string.upd_allow_title)
+                    .setMessage(R.string.upd_allow_text)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.upd_allow_open, (d, which) -> {
+                        updAwaitPermission = true;
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (ActivityNotFoundException e) {
+                            updAwaitPermission = false;
+                            updError = getString(R.string.upd_err_install);
+                            renderUpdate();
+                        }
+                    })
+                    .create());
+            return;
+        }
+        startDownload();
+    }
+
+    private void startDownload() {
+        Updater.Release r = update;
+        if (r == null || updPhase != 0) return;
+        updPhase = 1;
+        updProgress = 0;
+        updError = null;
+        Updater.cancelNotifications(this);
+        renderUpdate();
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            int[] shown = {-1};
+            File apk;
+            try {
+                apk = Updater.download(app, r, (done, total) -> {
+                    int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
+                    if (pct == shown[0]) return;
+                    shown[0] = pct;
+                    handler.post(() -> {
+                        updProgress = pct;
+                        renderUpdate();
+                    });
+                });
+            } catch (Updater.BadFileException e) {
+                handler.post(() -> failUpdate(R.string.upd_err_file));
+                return;
+            } catch (IOException e) {
+                handler.post(() -> failUpdate(R.string.upd_err_net));
+                return;
+            }
+            handler.post(() -> {
+                updPhase = 2;
+                renderUpdate();
+            });
+            try {
+                Updater.install(app, apk);
+            } catch (IOException | RuntimeException e) {
+                handler.post(() -> failUpdate(R.string.upd_err_install));
+            }
+        }, "trou-noir-maj").start();
+    }
+
+    private void failUpdate(int message) {
+        updPhase = 0;
+        updError = getString(message);
+        renderUpdate();
+    }
+
+    /** Résultat de l'installateur d'Android (après sa demande de confirmation). */
+    private void onInstallResult(int status) {
+        updPhase = 0;
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            update = null;
+            Updater.clearDownloads(this);
+        } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            toast(R.string.upd_cancelled);
+        } else {
+            updError = getString(R.string.upd_err_install);
+        }
+        renderUpdate();
+    }
+
+    /** Montre l'état de la mise à jour : bandeau en haut de l'écran, et section des options. */
+    private void renderUpdate() {
+        if (updBanner == null) return;
+        boolean dismissed = update != null && update.version.equals(Params.prefs(this).getString("upd.dismissed", ""));
+        String text = null, action = null;
+        boolean closable = true, progress = false;
+        if (updPhase == 1) {
+            text = getString(R.string.upd_downloading, update.version, updProgress);
+            closable = false;
+            progress = true;
+        } else if (updPhase == 2) {
+            text = getString(R.string.upd_installing, update.version);
+            closable = false;
+        } else if (updError != null) {
+            text = updError;
+            action = getString(R.string.upd_retry);
+        } else if (update != null && !dismissed) {
+            text = getString(R.string.upd_available, update.version);
+            action = getString(R.string.upd_install);
+        } else if (askNotif()) {
+            text = getString(R.string.upd_ask_notif);
+            action = getString(R.string.upd_ask_enable);
+        }
+        if (text == null) {
+            updBanner.setVisibility(View.GONE);
+        } else {
+            setText(updText, text);
+            updAction.setVisibility(action == null ? View.GONE : View.VISIBLE);
+            if (action != null) {
+                setText(updAction, action);
+                updAction.setTextColor(Ui.onColor(accent));
+                updAction.setBackground(Ui.ripple(Ui.shape(accent, 17, 0), 17));
+            }
+            updClose.setVisibility(closable ? View.VISIBLE : View.GONE);
+            ((View) updLine.getParent()).setVisibility(progress ? View.VISIBLE : View.GONE);
+            if (progress) {
+                updLine.setBackgroundColor(accent);
+                ((LinearLayout.LayoutParams) updLine.getLayoutParams()).weight = updProgress;
+                ((LinearLayout.LayoutParams) updRest.getLayoutParams()).weight = 100 - updProgress;
+                ((View) updLine.getParent()).requestLayout();
+            }
+            updBanner.setVisibility(View.VISIBLE);
+        }
+
+        if (updStatus == null || updButton == null) return;
+        String status;
+        if (updPhase != 0 || updError != null) {
+            status = text;
+        } else if (updChecking) {
+            status = getString(R.string.upd_checking);
+        } else if (update != null) {
+            status = getString(R.string.upd_available, update.version) + ".";
+        } else if (Updater.lastCheck(this) > 0) {
+            long t = Updater.lastCheck(this);
+            status = System.currentTimeMillis() - t < DateUtils.MINUTE_IN_MILLIS ? getString(R.string.upd_latest_now)
+                    : getString(R.string.upd_latest_when, DateUtils.getRelativeDateTimeString(this, t,
+                            DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0));
+        } else {
+            status = getString(R.string.upd_never);
+        }
+        setText(updStatus, status);
+        boolean install = update != null;
+        setText(updButton, install ? getString(R.string.upd_install_version, update.version) : getString(R.string.upd_check_now));
+        updButton.setTextColor(install ? Ui.onColor(accent) : Ui.INK);
+        updButton.setBackground(Ui.ripple(install ? Ui.shape(accent, 21, 0) : Ui.shape(Color.TRANSPARENT, 21, Ui.LINE), 21));
+        boolean enabled = updPhase == 0 && !updChecking;
+        updButton.setEnabled(enabled);
+        updButton.setAlpha(enabled ? 1f : 0.45f);
     }
 
     // ----------------------------------------------------------------------------------------------- curseurs
@@ -1111,6 +1493,32 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
             optionsChanged();
         }));
 
+        c.addView(heading(R.string.upd_title));
+        updStatus = note("");
+        c.addView(updStatus);
+        updButton = Ui.text(this, 14.5f, Ui.INK, Ui.MEDIUM);
+        updButton.setGravity(Gravity.CENTER);
+        updButton.setPadding(Ui.dp(20), 0, Ui.dp(20), 0);
+        updButton.setOnClickListener(v -> {
+            if (update != null) installUpdate();
+            else checkNow(true);
+        });
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(WRAP, Ui.dp(42));
+        bl.topMargin = Ui.dp(2);
+        bl.bottomMargin = Ui.dp(8);
+        c.addView(updButton, bl);
+        c.addView(switchRow(R.string.upd_auto, Updater.autoCheck(this), on -> {
+            Updater.setAutoCheck(this, on);
+            renderUpdate();
+        }));
+        c.addView(switchRow(R.string.upd_notify, Updater.notifyOn(this) && Updater.canNotify(this), on -> {
+            Updater.setNotify(this, on);
+            if (on && !Updater.canNotify(this)) askNotifPermission(true);
+            renderUpdate();
+        }));
+        c.addView(note(getString(R.string.upd_help)));
+        renderUpdate();
+
         c.addView(heading(R.string.about_title));
         String version = "";
         try {
@@ -1198,6 +1606,7 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     }
 
     private void tintChrome() {
+        renderUpdate();
         for (int i = 0; i < tabsRow.getChildCount(); i++) {
             ((ViewGroup) tabsRow.getChildAt(i)).getChildAt(1).setBackgroundColor(i == tab ? accent : Color.TRANSPARENT);
         }

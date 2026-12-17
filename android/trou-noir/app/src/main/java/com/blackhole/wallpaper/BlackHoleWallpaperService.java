@@ -111,6 +111,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
             if (v) {                                   // rien ne tourne quand le fond est caché
                 view.onResume();
                 pacer.start();
+                Updater.checkInBackground(BlackHoleWallpaperService.this);   // au plus toutes les 12 h
             } else {
                 pacer.stop();
                 view.onPause();

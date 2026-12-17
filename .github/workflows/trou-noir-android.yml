@@ -1,0 +1,94 @@
+name: Trou Noir pour Android
+
+# Une version = un versionName dans android/trou-noir/app/build.gradle. À chaque push qui touche l'app,
+# si cette version n'est pas encore publiée, l'APK est compilé, signé avec la clé du projet (secrets du dépôt)
+# et publié en « release » trou-noir-vX.Y : l'app la trouve et la propose sur les téléphones.
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'android/trou-noir/**', '.github/workflows/trou-noir-android.yml' ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trou-noir-apk
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lire la version
+        id: version
+        run: |
+          name=$(sed -n "s/^ *versionName '\(.*\)'.*/\1/p" android/trou-noir/app/build.gradle)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if gh release view "trou-noir-v$name" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Trou Noir $name est déjà publiée : rien à faire."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Vérifier la clé de signature
+        id: key
+        if: steps.version.outputs.new == 'true'
+        env:
+          KEYSTORE: ${{ secrets.TROU_NOIR_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::Secrets TROU_NOIR_* absents : la version ${{ steps.version.outputs.name }} n'est pas publiée."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Préparer la signature
+        if: steps.key.outputs.ok == 'true'
+        env:
+          KEYSTORE: ${{ secrets.TROU_NOIR_KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.TROU_NOIR_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TROU_NOIR_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TROU_NOIR_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/trou-noir.keystore"
+          {
+            echo "storeFile=$RUNNER_TEMP/trou-noir.keystore"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/trou-noir/keystore.properties
+
+      - name: Compiler l'APK
+        if: steps.key.outputs.ok == 'true'
+        run: gradle -p android/trou-noir assembleRelease --no-daemon
+
+      - name: Publier la version
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          name='${{ steps.version.outputs.name }}'
+          cp android/trou-noir/app/build/outputs/apk/release/app-release.apk "TrouNoir-$name.apk"
+          gh release create "trou-noir-v$name" "TrouNoir-$name.apk" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Trou Noir $name" --notes-file android/trou-noir/notes-de-version.md
+
+      - name: Effacer la clé
+        if: always()
+        run: rm -f "$RUNNER_TEMP/trou-noir.keystore" android/trou-noir/keystore.properties

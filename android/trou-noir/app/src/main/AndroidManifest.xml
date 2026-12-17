@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Aucune permission : tout est calculé sur le téléphone. -->
+    <!-- Tout est calculé sur le téléphone. Internet sert seulement à savoir si une nouvelle version est publiée sur
+         GitHub, et à la télécharger quand on touche Installer ; Android demande toujours de confirmer l'installation. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.software.live_wallpaper" android:required="true" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
@@ -15,6 +19,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -32,5 +37,8 @@
             </intent-filter>
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
         </service>
+
+        <!-- Réponse de l'installateur d'Android pendant une mise à jour : réservée au système. -->
+        <receiver android:name=".InstallReceiver" android:exported="false" />
     </application>
 </manifest>
