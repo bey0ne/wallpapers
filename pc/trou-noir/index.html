@@ -73,9 +73,10 @@ window.wallpaperPropertyListener = {
 let floatOK = false, targets = null, progs = null, tex = {}, skyW = 1;
 
 function shader(type, name, code) {
-  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (floatOK ? '#define HDR_FLOAT\n' : '');
+  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n'
+    + (floatOK ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '');
   const s = gl.createShader(type);
-  gl.shaderSource(s, head + TN.shaders['common.glsl'] + '\n#line 1\n' + code);
+  gl.shaderSource(s, head + TN.shaders['common.glsl'] + '\n#line 1\n' + code.replace('#include "sky.glsl"', TN.shaders['sky.glsl']));
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + ' : ' + gl.getShaderInfoLog(s));
   return s;
@@ -123,9 +124,35 @@ function target(w, h) {
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('cible de rendu refusée ' + w + 'x' + h);
   return { t, f, w, h };
 }
+// Sorties de la scène pour le ciel de la passe finale (avec les cibles flottantes) : la déviation des rayons par la
+// lentille (t2, lue point par point), et le ciel tel que la scène le voit (t3), que la passe finale retire avant de
+// dessiner le sien à la résolution de l'écran.
+function addSkyOutput(t) {
+  const make = filter => {
+    const x = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, x);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, t.w, t.h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return x;
+  };
+  t.t2 = make(gl.NEAREST);
+  t.t3 = make(gl.LINEAR);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, t.f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, t.t2, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, t.t3, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('sorties du ciel refusées ' + t.w + 'x' + t.h);
+  return t;
+}
 function makeTargets(w, h) {
   if (targets && targets.w === w && targets.h === h) return;
-  if (targets) for (const t of [targets.scene, ...targets.down, ...targets.up]) { gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f); }
+  if (targets) for (const t of [targets.scene, ...targets.down, ...targets.up]) {
+    for (const x of [t.t, t.t2, t.t3]) if (x) gl.deleteTexture(x);
+    gl.deleteFramebuffer(t.f);
+  }
   const down = [], up = [];
   let lw = w, lh = h;
   for (let i = 0; i < 7; i++) {
@@ -134,7 +161,7 @@ function makeTargets(w, h) {
     down.push(target(lw, lh));
   }
   for (let i = 0; i < down.length - 1; i++) up.push(target(down[i].w, down[i].h));
-  targets = { w, h, scene: target(w, h), down, up };
+  targets = { w, h, scene: floatOK ? addSkyOutput(target(w, h)) : target(w, h), down, up };
 }
 function draw(t) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
@@ -158,7 +185,7 @@ async function init() {
   floatOK = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
   progs = {
     scene: program('scene.vert', 'scene.frag'), down: program('fullscreen.vert', 'bloom_down.frag'),
-    up: program('fullscreen.vert', 'bloom_up.frag'), comp: program('fullscreen.vert', 'composite.frag'),
+    up: program('fullscreen.vert', 'bloom_up.frag'), comp: program('scene.vert', 'composite.frag'),   // caméra de la scène : ciel
   };
   const [noise, sky] = await Promise.all([loadImage('textures/noise.png'), loadImage('textures/sky.jpg')]);
   tex.noise = texture(noise, gl.RGB8, gl.RGB);
@@ -240,7 +267,7 @@ function render(dt) {
     draw(targets.up[i]);
     low = targets.up[i];
   }
-  use(progs.comp, U, { uScene: targets.scene.t, uBloom: low.t });
+  use(progs.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uSkyLow: targets.scene.t3, uNoise: tex.noise, uSky: tex.sky });
   draw(null);
 }
 

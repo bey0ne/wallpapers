@@ -51,7 +51,7 @@ savoir si une nouvelle version existe, et n'envoie rien sur vous.
 
 ## Installation
 
-1. Télécharger [`TrouNoir-2.8.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.8).
+1. Télécharger [`TrouNoir-2.9.apk`](https://github.com/bey0ne/wallpapers/releases/tag/trou-noir-v2.9).
 2. L'ouvrir sur le téléphone et autoriser l'installation d'applications de cette source.
 3. Lancer **Trou Noir**, choisir un modèle, régler, puis **Appliquer**.
 
@@ -106,12 +106,21 @@ prévient et ne publie rien.
   **Épaisseur** (onglet Disque) affine le disque si on le regarde presque par la tranche.
 - **Image** : rendu HDR en virgule flottante (repli en 10 bits sur les puces qui ne savent pas
   faire), halo lumineux en 7 niveaux, courbe de couleurs ACES, vignettage et grain.
+- **Ciel net à toutes les qualités** : la scène est calculée en moins de points que l'écran (sauf en
+  Ultra), mais le ciel (étoiles, Voie lactée, nébuleuses) est refait à la résolution de l'écran.
+  Pour chaque point, la scène note de combien la lentille gravitationnelle a tourné le rayon dans
+  son plan et quelle part de lumière le gaz laisse passer ; la passe finale en déduit, pixel par
+  pixel, la direction du ciel. Une étoile garde ainsi la taille d'un pixel de l'écran au lieu de
+  celle d'un point de la scène agrandi.
 - **Qualité automatique** : une puce de téléphone règle sa fréquence sur sa charge, et un fond
   d'écran léger la laisse au ralenti : chronométrer l'image à ce moment-là la ferait croire lente.
-  L'app mesure donc une fois ce que la puce tient à pleine vitesse (une courte rafale d'images, à
-  chaque niveau), garde le plus fin dont l'image prend au plus 30 % du temps entre deux images, et
-  baisse d'un cran si Android prévoit que le téléphone va chauffer (API thermique) ou si les images
-  prennent du retard.
+  L'app mesure donc une fois ce que la puce tient à pleine vitesse : une courte rafale d'images
+  jusqu'à ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau. Elle
+  garde le plus fin dont l'image prend au plus 30 % du temps entre deux images. Un téléphone chaud
+  peut brider sa puce et fausser la mesure : elle est alors refaite dès que l'état thermique
+  d'Android baisse, et la meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
+  Android prévoit que le téléphone va chauffer (API thermique), ou quand des images dépassent
+  l'intervalle entier entre deux images. La mesure est refaite à chaque mise à jour de l'app.
 - Les shaders (`app/src/main/assets/shaders/`) sont partagés tels quels avec un banc d'essai WebGL 2
   (`tools/harness/`), qui sert à produire les vignettes et les images de cette page dans Chrome.
 

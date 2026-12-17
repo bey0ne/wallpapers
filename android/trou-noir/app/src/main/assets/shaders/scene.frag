@@ -8,23 +8,31 @@
 // Jacobi (rayon voisin) est intégré en même temps : il donne la taille du pixel sur le disque et sur le
 // ciel, donc un filtrage sans scintillement.
 
-uniform sampler2D uNoise;    // bruit répétable : R amas doux, G filaments, B grain fin
-uniform sampler2D uSky;      // Voie lactée, projection équirectangulaire
 uniform highp uint uTick;    // phase de la boucle d'animation : 0 … 2^32 sur une heure
-uniform float uSkyW;         // largeur de la texture du ciel (px)
 
 uniform float uInner, uOuter, uSpeed, uDoppler, uTurb, uThick, uDust, uDisk, uSparks, uHeat;
 uniform float uLens, uRing, uJets;
-uniform float uStars, uMilky, uNebula;
-uniform vec3 uC1, uC2, uC3, uNeb1, uNeb2, uJetCol, uBg;
+uniform vec2 uRes, uOutRes;     // tailles de la scène et de la sortie (px)
+uniform vec3 uC1, uC2, uC3, uJetCol;
 uniform int uSteps;          // pas d'intégration par demi-tour
 uniform int uOctaves;        // finesse du bruit du disque
 uniform int uSheets;         // cellules par traversée franche du disque : 1 (éco) ou 3
 
 in vec2 vQ;
-flat in vec3 vCam, vFw, vRt, vUp, vSky0, vSky1, vSky2;
+flat in vec3 vCam, vFw, vRt, vUp;
 flat in float vPix;
-out vec4 fragColor;
+#include "sky.glsl"
+layout(location = 0) out vec4 fragColor;
+#ifdef DEFERRED_SKY
+// Le ciel est refait à la résolution de l'écran par composite.frag (sinon, en Éco ou en Normale, ses étoiles
+// prendraient la taille d'un pixel de la scène, puis seraient agrandies). Il lui faut : la transmission T
+// (alpha de fragColor) ; l'angle dont la lentille fait tourner le rayon dans son plan orbital (en deux
+// demi-flottants, la valeur arrondie puis le reste, pour garder la précision des 32 bits) et l'empreinte du
+// pixel sur le ciel rapportée à sa taille (fragLens) ; le ciel tel que la scène le voit (fragSky), qu'il
+// retire de fragColor. fragColor garde ce ciel pour le halo (bloom), qui ne voit pas les détails fins.
+layout(location = 1) out vec4 fragLens;
+layout(location = 2) out vec4 fragSky;
+#endif
 
 const float HALF_PI = 1.57079632679;
 const float MAX_SWEEP = 10.9956;          // 3,5 π : image directe, image secondaire et anneau de photons
@@ -281,46 +289,6 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
 // ---------------------------------------------------------------------------------------------------
 // Ciel
 // ---------------------------------------------------------------------------------------------------
-vec3 starTint(float h) {
-    return mix(mix(vec3(0.60, 0.74, 1.0), vec3(1.0), smoothstep(0.0, 0.5, h)), vec3(1.0, 0.76, 0.50), smoothstep(0.6, 1.0, h));
-}
-
-vec3 starField(vec3 dir, float fp, float pix) {
-    vec3 acc = vec3(0.0);
-    float sc = 24.0;
-    float gain = 26.0;
-    for (int L = 0; L < 3; L++) {
-        vec3 ip = floor(dir * sc);
-        uvec3 key = uvec3(ivec3(ip) + 1024);
-        key.x += uint(L) * 7919u;
-        vec3 h = hash3(key);
-        vec3 h2 = hash3(key + uvec3(977u, 131u, 3571u));
-        float m = max(h2.y - 0.72, 0.0) * 3.5714;          // une cellule sur quatre porte une étoile
-        if (m > 0.0) {
-            vec3 dv = dir - normalize(ip + 0.22 + 0.56 * h);
-            float s0 = pix * (0.70 + 0.55 * h2.x);
-            float s = max(s0, fp * 0.9);
-            float a = gain * m * m * m * (0.04 + m * m * m) * (s0 * s0) / (s * s);
-            acc += starTint(h2.z) * (a * exp(-dot(dv, dv) / (s * s)));
-        }
-        sc *= 2.2;
-        gain *= 0.22;
-    }
-    return acc;
-}
-
-vec3 nebula(vec3 sd, float fp) {
-    vec3 w = abs(sd);
-    w *= w; w *= w;
-    w /= w.x + w.y + w.z;
-    float lod = log2(max(fp * 150.0, 1.0));
-    vec3 n = textureLod(uNoise, sd.yz * 0.55 + 0.13, lod).rgb * w.x
-           + textureLod(uNoise, sd.zx * 0.55 + 0.37, lod).rgb * w.y
-           + textureLod(uNoise, sd.xy * 0.55 + 0.71, lod).rgb * w.z;
-    float cloud = smoothstep(0.40, 0.76, n.r);
-    return mix(uNeb1, uNeb2, smoothstep(0.34, 0.66, n.b)) * (cloud * (0.30 + 1.1 * smoothstep(0.30, 0.75, n.g)));
-}
-
 float erfA(float x) { return sign(x) * sqrt(1.0 - exp(-1.2732 * x * x)); }
 
 // Lumière d'un jet (gaussien autour de l'axe du disque) le long d'un segment du rayon.
@@ -344,21 +312,6 @@ vec3 jetSegment(vec3 a, vec3 b) {
     vec2 kuv = vec2(y * 0.045 - ph, 0.31 + 0.2 * sign(pc.y));
     float knots = mix(textureLod(uNoise, kuv, 2.0).r, textureLod(uNoise, kuv * vec2(3.1, 1.0) + 0.47, 1.0).g, 0.4);
     return uJetCol * (uJets * 1.5 * along * env * (0.55 + 0.9 * knots));
-}
-
-vec3 skyColor(vec3 dir, float fp, float pix) {
-    vec3 sd = vSky0 * dir.x + vSky1 * dir.y + vSky2 * dir.z;
-    vec3 col = uBg;
-    if (uMilky > 0.0) {
-        vec2 uv = vec2(0.5 + atan(sd.x, sd.z) / TAU, acos(clamp(sd.y, -1.0, 1.0)) / PI);
-        float lod = log2(max(fp * uSkyW / TAU, 1.0));
-        vec3 mw = textureLod(uSky, uv, lod).rgb;
-        mw = max(mw - 0.0035, 0.0);
-        col += mw * (1.0 + 1.5 * mw) * (uMilky * 1.7);
-    }
-    if (uNebula > 0.0) col += nebula(sd, fp) * uNebula;
-    if (uStars > 0.0) col += starField(dir, fp, pix) * uStars;
-    return col;
 }
 
 // Constantes du rayon pour les cellules du disque (fixées au début de main).
@@ -751,9 +704,25 @@ void main() {
         }
     }
 
+    float Ts = 0.0;
+    vec3 sky = vec3(0.0);
+    vec4 lens = vec4(0.0, 0.0, 1.0e4, 0.0);        // rayon englouti : empreinte immense, pas d'étoile
     if (escaped) {
         vec3 dinf = cos(phiEsc) * er + sin(phiEsc) * et;
-        C += T * skyColor(dinf, fpSky, pix);
+        // Étoiles à la taille d'un point de l'écran ; plus petites qu'un pixel de la scène, elles sont
+        // élargies à celui-ci, à énergie égale (sans cibles flottantes, c'est le ciel affiché).
+        float pixOut = pix * min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y);
+        sky = T * skyColor(dinf, fpSky, pixOut);
+        Ts = T;
+        float turn = phiEsc - (PI - atan(sinA, cosA));    // le pixel regarde à π − A de er, le rayon part à phiEsc
+        float hi = unpackHalf2x16(packHalf2x16(vec2(turn, 0.0))).x;
+        lens = vec4(hi, turn - hi, fpSky / pix, 0.0);
     }
-    fragColor = vec4(encodeHDR(C), 1.0);
+#ifdef DEFERRED_SKY
+    fragColor = vec4(encodeHDR(C + sky), Ts);
+    fragLens = lens;
+    fragSky = vec4(sky, 0.0);
+#else
+    fragColor = vec4(encodeHDR(C + sky), 1.0);
+#endif
 }

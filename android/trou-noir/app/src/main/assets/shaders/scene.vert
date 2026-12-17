@@ -11,6 +11,7 @@ uniform vec2 uParallax;   // -1..1 : gyroscope + défilement des écrans d'accue
 uniform float uSkyYaw, uSkyPitch, uSkyRoll;   // orientation du ciel (degrés)
 
 out vec2 vQ;
+out vec2 vUv;             // 0..1 sur la cible (utilisé par la passe finale)
 flat out vec3 vCam, vFw, vRt, vUp, vSky0, vSky1, vSky2;
 flat out float vPix;
 
@@ -23,6 +24,7 @@ mat3 rotZ(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c,
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    vUv = p;
 
     float m = min(uRes.x, uRes.y);
     vec2 halfScreen = uRes / m;

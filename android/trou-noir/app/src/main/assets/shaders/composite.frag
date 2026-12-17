@@ -8,6 +8,31 @@ uniform float uHue, uSat, uContrast, uVignette, uGrain;
 uniform float uFrame;
 in vec2 vUv;
 out vec4 fragColor;
+#ifdef DEFERRED_SKY
+// Ciel : la scène est calculée moins finement que l'écran (Éco, Normale…) ; une étoile y prendrait la taille
+// d'un pixel de la scène, puis serait agrandie. Le ciel est donc refait ici, point par point de l'écran, dans
+// la direction où part le rayon : celle du point (caméra de scene.vert, recalculée exactement), tournée dans
+// son plan orbital de l'angle dû à la lentille, interpolé depuis la scène. Le ciel de la scène (gardé pour
+// le halo) est retiré de son image : l'interpolation bilinéaire étant linéaire, la différence est exacte.
+uniform sampler2D uLens, uSkyLow;
+uniform vec2 uRes;          // taille de la scène (px)
+in vec2 vQ;
+flat in vec3 vCam, vFw, vRt, vUp;
+flat in float vPix;
+#include "sky.glsl"
+
+// Interpolation bilinéaire faite ici, en 32 bits : le filtrage des textures se contente parfois de 16.
+// Renvoie l'angle de la lentille et l'empreinte rapportée à la taille du pixel.
+vec2 lensAt(vec2 uv) {
+    vec2 tc = uv * uRes - 0.5;
+    vec2 i0 = floor(tc), f = tc - i0;
+    ivec2 mx = ivec2(uRes) - 1;
+    ivec2 a = clamp(ivec2(i0), ivec2(0), mx), b = clamp(ivec2(i0) + 1, ivec2(0), mx);
+    vec4 t = mix(mix(texelFetch(uLens, a, 0), texelFetch(uLens, ivec2(b.x, a.y), 0), f.x),
+                 mix(texelFetch(uLens, ivec2(a.x, b.y), 0), texelFetch(uLens, b, 0), f.x), f.y);
+    return vec2(t.x + t.y, t.z);
+}
+#endif
 
 // Courbe ACES ajustée par Stephen Hill (@self_shadow), reprise de BakingLab (MJP) :
 // https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
@@ -53,7 +78,28 @@ vec3 toSRGB(vec3 c) {
 }
 
 void main() {
-    vec3 c = decodeHDR(texture(uScene, vUv).rgb);
+    vec4 sc = texture(uScene, vUv);
+    vec3 c = decodeHDR(sc.rgb);
+#ifdef DEFERRED_SKY
+    c = max(c - texture(uSkyLow, vUv).rgb, 0.0);
+    if (sc.a > 1.0e-4) {
+        vec2 lens = lensAt(vUv);
+        vec3 rd = vFw + vRt * vQ.x + vUp * vQ.y;
+        float rl = length(rd);
+        vec3 d = rd / rl;
+        float cz = length(vFw) / rl;
+        float pix = vPix * cz * sqrt(cz) * min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y);
+        vec3 er = normalize(vCam);
+        float cosA = -dot(d, er);
+        vec3 tv = d + cosA * er;
+        float sinA = length(tv);
+        if (sinA > 1.0e-5) {
+            float ph = PI - atan(sinA, cosA) + lens.x;
+            vec3 dir = cos(ph) * er + sin(ph) * (tv / sinA);
+            c += sc.a * skyColor(dir, lens.y * pix, pix);
+        }
+    }
+#endif
     vec3 b = decodeHDR(texture(uBloom, vUv).rgb);
     c += b * (uGlow * uBloomNorm * 2.6);
     c *= uExposure;

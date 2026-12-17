@@ -28,9 +28,9 @@ function image(path) {
   return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = ASSETS + path + '?v=' + Date.now(); });
 }
 function shader(type, name, code, hdr) {
-  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (hdr ? '#define HDR_FLOAT\n' : '');
+  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (hdr ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '');
   const s = gl.createShader(type);
-  gl.shaderSource(s, head + src['shaders/common.glsl'] + '\n#line 1\n' + code);
+  gl.shaderSource(s, head + src['shaders/common.glsl'] + '\n#line 1\n' + code.replace('#include "sky.glsl"', src['shaders/sky.glsl']));
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + ' : ' + gl.getShaderInfoLog(s));
   return s;
@@ -80,7 +80,7 @@ function target(w, h, hdr) {
 }
 function freeTargets() {
   if (!targets) return;
-  for (const t of [targets.scene, ...targets.down, ...targets.up]) { gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f); }
+  for (const t of [targets.scene, ...targets.down, ...targets.up]) { for (const x of [t.t, t.t2, t.t3]) if (x) gl.deleteTexture(x); gl.deleteFramebuffer(t.f); }
   targets = null;
 }
 function makeTargets(w, h, hdr) {
@@ -95,7 +95,20 @@ function makeTargets(w, h, hdr) {
     down.push(target(lw, lh, hdr));
   }
   for (let i = 0; i < down.length - 1; i++) up.push(target(down[i].w, down[i].h, hdr));
-  targets = { key, scene: target(w, h, hdr), down, up };
+  const scene = target(w, h, hdr);
+  if (hdr) {                          // sorties pour le ciel de la passe finale : déviation des rayons, ciel de la scène
+    for (const [name, att, filt] of [['t2', gl.COLOR_ATTACHMENT1, gl.NEAREST], ['t3', gl.COLOR_ATTACHMENT2, gl.LINEAR]]) {
+      const x = scene[name] = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, x);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filt], [gl.TEXTURE_MAG_FILTER, filt], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, att, gl.TEXTURE_2D, x, 0);
+    }
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('seconde sortie refusée');
+  }
+  targets = { key, scene, down, up };
 }
 function draw(t) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
@@ -105,7 +118,7 @@ function draw(t) {
 
 BH.init = async function () {
   BH.missing = {};
-  const files = ['shaders/common.glsl', 'shaders/fullscreen.vert', 'shaders/scene.vert', 'shaders/scene.frag',
+  const files = ['shaders/common.glsl', 'shaders/sky.glsl', 'shaders/fullscreen.vert', 'shaders/scene.vert', 'shaders/scene.frag',
     'shaders/bloom_down.frag', 'shaders/bloom_up.frag', 'shaders/composite.frag'];
   for (const f of files) src[f] = await text(f);
   BH.presets = JSON.parse(await text('presets.json'));
@@ -161,7 +174,7 @@ BH.render = function (o) {
   const key = hdr ? 'f' : 'i';
   if (!progs[key]) progs[key] = {
     scene: program('scene.vert', 'scene.frag', hdr), down: program('fullscreen.vert', 'bloom_down.frag', hdr),
-    up: program('fullscreen.vert', 'bloom_up.frag', hdr), comp: program('fullscreen.vert', 'composite.frag', hdr),
+    up: program('fullscreen.vert', 'bloom_up.frag', hdr), comp: program('scene.vert', 'composite.frag', hdr),
   };
   const pg = progs[key];
   const t = o.t || 0;
@@ -197,11 +210,12 @@ BH.render = function (o) {
     draw(targets.up[i]);
     low = targets.up[i];
   }
-  use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t });
+  use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uSkyLow: targets.scene.t3, uNoise: tex.noise, uSky: tex.sky });
   draw(null);
   const px = new Uint8Array(4);
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // attend la fin du rendu
   let ms = performance.now() - t0;
+  const out0 = {};
   if (o.bench) {                      // mesure : n fois la passe de scène seule, puis la chaîne entière
     const n = o.bench, t1 = performance.now();
     for (let i = 0; i < n; i++) { use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky }); draw(targets.scene); }
@@ -210,8 +224,14 @@ BH.render = function (o) {
     else gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, new Uint32Array(1));
     ms = (performance.now() - t1) / n;
   }
+  if (o.benchComp) {                  // mesure : n fois la passe finale seule (ciel à la résolution de l'écran)
+    const n = o.benchComp, t1 = performance.now();
+    for (let i = 0; i < n; i++) { use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uSkyLow: targets.scene.t3, uNoise: tex.noise, uSky: tex.sky }); draw(null); }
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    out0.comp = Math.round((performance.now() - t1) / n * 100) / 100;
+  }
   const err = gl.getError();
-  const out = { ms: Math.round(ms * 10) / 10, scene: sw + 'x' + sh, hdr, glError: err, log: BH.log.splice(0) };
+  const out = Object.assign(out0, { ms: Math.round(ms * 10) / 10, scene: sw + 'x' + sh, hdr, glError: err, log: BH.log.splice(0) });
   if (o.type !== 'none') {
     let cv = canvas;
     if (o.crop || o.shrink) {          // recadrage [x, y, l, h] depuis le coin haut gauche, puis réduction éventuelle

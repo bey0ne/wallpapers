@@ -45,7 +45,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     }
 
     private static final class Target {
-        int tex, fbo, w, h;
+        int tex, tex2, tex3, fbo, w, h;      // scène : tex2, tex3 = sorties pour le ciel de la passe finale
     }
 
     /** Reçoit une vignette (appelé depuis le fil de rendu). */
@@ -83,7 +83,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private volatile Capture pendingCapture;
 
     private Program scene, down, up, comp;
-    private int vao, texNoise, texSky, tSrc, tLow, tHigh, tScene, tBloom;
+    private int vao, texNoise, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens, tSkyLow;
     private float skyW = 1f;
     private boolean floatTargets, ready;
     private Target sceneT;
@@ -97,8 +97,12 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private int autoLevel = 2;
     // qualité automatique (voir calibrate) : niveau mesuré à pleine vitesse (-1 : pas encore), plafonds du moment
     private String gpuName = "";
-    private int capLevel = -1, capFps = -1, heatCap = 99, lateCap = 99, late, lateHold;
+    private int capLevel = -1, capFps = -1, heatStep, lateCap = 99, late, lateHold;
     private long heatAt;
+    private float heatLast = Float.NaN;
+    private int calibHeat;                      // état thermique d'Android pendant la mesure (0 : frais)
+    private boolean recheck;                    // le téléphone est plus frais que pendant la mesure : la refaire
+    private int shownLevel = -1, shownWhy = -1;  // état d'Auto annoncé dans l'app (voir showAuto)
 
     private final HashMap<String, float[]> computed = new HashMap<>();
     private final float[] cRes = new float[2], cOutRes = new float[2], cPar = new float[2], cTexel = new float[2];
@@ -151,7 +155,9 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             floatTargets = !forceFallback && ext != null && (ext.contains("EXT_color_buffer_half_float") || ext.contains("EXT_color_buffer_float"));
             if (floatTargets) {
                 try {
-                    free(target(4, 4));
+                    Target probe = target(4, 4);
+                    addSkyOutput(probe);                // deux sorties flottantes : sinon, repli complet
+                    free(probe);
                 } catch (RuntimeException e) {
                     floatTargets = false;
                 }
@@ -160,7 +166,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             scene = program(common, "scene.vert", "scene.frag");
             down = program(common, "fullscreen.vert", "bloom_down.frag");
             up = program(common, "fullscreen.vert", "bloom_up.frag");
-            comp = program(common, "fullscreen.vert", "composite.frag");
+            comp = program(common, "scene.vert", "composite.frag");      // caméra de la scène : étoiles
             int[] id = new int[1];
             GLES30.glGenVertexArrays(1, id, 0);
             vao = id[0];
@@ -190,9 +196,11 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
 
     private int compile(int type, String name, String common) throws IOException {
         String head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
-                + (floatTargets ? "#define HDR_FLOAT\n" : "");
+                + (floatTargets ? "#define HDR_FLOAT\n#define DEFERRED_SKY\n" : "");
         int s = GLES30.glCreateShader(type);
-        GLES30.glShaderSource(s, head + common + "\n#line 1\n" + Params.readAsset(ctx, "shaders/" + name));
+        String src = Params.readAsset(ctx, "shaders/" + name);
+        if (src.contains("#include \"sky.glsl\"")) src = src.replace("#include \"sky.glsl\"", Params.readAsset(ctx, "shaders/sky.glsl"));
+        GLES30.glShaderSource(s, head + common + "\n#line 1\n" + src);
         GLES30.glCompileShader(s);
         int[] ok = new int[1];
         GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0);
@@ -341,8 +349,30 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         return t;
     }
 
+    /**
+     * Sorties de la scène pour le ciel de la passe finale : la déviation des rayons par la lentille (tex2), et le
+     * ciel tel que la scène le voit (tex3), que la passe finale retire avant de dessiner le sien, plus fin.
+     */
+    private static void addSkyOutput(Target t) {
+        t.tex2 = newTexture(GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_NEAREST);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, t.w, t.h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
+        t.tex3 = newTexture(GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, t.w, t.h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_TEXTURE_2D, t.tex2, 0);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT2, GLES30.GL_TEXTURE_2D, t.tex3, 0);
+        GLES30.glDrawBuffers(3, new int[]{GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_COLOR_ATTACHMENT2}, 0);
+        int status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            free(t);
+            throw new IllegalStateException("seconde sortie refusée (" + t.w + "x" + t.h + ", " + Integer.toHexString(status) + ")");
+        }
+    }
+
     private static void free(Target t) {
         GLES30.glDeleteTextures(1, new int[]{t.tex}, 0);
+        if (t.tex2 != 0) GLES30.glDeleteTextures(2, new int[]{t.tex2, t.tex3}, 0);
         GLES30.glDeleteFramebuffers(1, new int[]{t.fbo}, 0);
     }
 
@@ -352,6 +382,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         for (Target t : downT) free(t);
         for (Target t : upT) free(t);
         sceneT = target(w, h);
+        if (floatTargets) addSkyOutput(sceneT);
         Target[] d = new Target[7];
         int n = 0, lw = w, lh = h;
         for (int i = 0; i < 7; i++) {
@@ -377,6 +408,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             case "uHigh": return tHigh;
             case "uScene": return tScene;
             case "uBloom": return tBloom;
+            case "uLens": return tLens;
+            case "uSkyLow": return tSkyLow;
             default: return 0;
         }
     }
@@ -455,6 +488,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             low = upT[i];
         }
         tScene = sceneT.tex;
+        tLens = sceneT.tex2;
+        tSkyLow = sceneT.tex3;
         tBloom = low.tex;
         use(comp, pr);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -530,9 +565,23 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             }
             if (q <= 0 && (capLevel < 0 || capFps != fps)) {     // qualité automatique : la puce est mesurée une fois
                 capFps = fps;
-                capLevel = loadCalibration();
-                if (capLevel < 0) capLevel = calibrate(pr, full, vx, vy, vw, vh);
-                heatCap = lateCap = AUTO_SCALE.length - 1;
+                int saved = loadCalibration();          // niveau + 10 × état thermique pendant la mesure
+                if (saved < 0 || recheck) {
+                    // Chaud, le téléphone peut brider sa puce (mesuré : Adreno 840 plafonné à 461 MHz au lieu de
+                    // 1 300) et la mesure la sous-estime. Elle est donc refaite dès qu'il est plus frais (watchHeat),
+                    // et la meilleure est gardée : une puce ne paraît jamais plus rapide qu'elle n'est.
+                    int heat = thermalStatus();
+                    int lvl = calibrate(pr, full, vx, vy, vw, vh, heat);
+                    if (saved >= 0) lvl = Math.max(lvl, saved % 10);
+                    saveCalibration(lvl, heat);
+                    capLevel = lvl;
+                    calibHeat = heat;
+                } else {
+                    capLevel = saved % 10;
+                    calibHeat = saved / 10;
+                }
+                recheck = false;
+                lateCap = AUTO_SCALE.length - 1;
                 late = lateHold = 0;
                 measure = false;
             }
@@ -541,7 +590,13 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             float[] lvl;
             if (q <= 0) {
                 watchHeat();
-                autoLevel = Math.max(0, Math.min(capLevel, Math.min(heatCap, lateCap)));
+                int lvlNow = Math.max(0, Math.min(capLevel - heatStep, lateCap));
+                if (lvlNow != autoLevel) {
+                    Log.i(TAG, "qualité auto : niveau " + autoLevel + " → " + lvlNow + " (mesuré " + capLevel + ", chaleur -"
+                            + heatStep + " marge " + heatLast + ", retard " + lateCap + ")");
+                }
+                autoLevel = lvlNow;
+                showAuto(lvlNow, heatStep > 0 && capLevel - heatStep <= lateCap ? 1 : lateCap < capLevel ? 2 : 0);
                 scale = AUTO_SCALE[autoLevel];
                 lvl = QUALITY[qualityIndex(scale)];
             } else {
@@ -574,7 +629,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             statFloat = floatTargets;
             if (frame % 300 == 0 && Log.isLoggable(TAG, Log.DEBUG)) {
                 Log.d(TAG, "rendu " + sw + "x" + sh + " dans " + vw + "x" + vh + ", " + statMs + " ms, niveau auto " + autoLevel
-                        + " (mesuré " + capLevel + ")");
+                        + " (mesuré " + capLevel + ", chaleur -" + heatStep + " marge " + heatLast + ", retard " + lateCap + ")");
             }
         } catch (RuntimeException e) {
             error = String.valueOf(e.getMessage());
@@ -596,32 +651,41 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
      * Une puce de téléphone règle sa fréquence sur sa charge (DVFS). Sous un fond d'écran léger, elle reste au plus
      * bas, et une image y prend longtemps même sur une puce puissante : 26 ms à 222 MHz sur un Adreno 840, qui
      * monte à 1,2 GHz. Chronométrer à la fréquence du moment juge donc la puce sur son repos, et d'autant plus
-     * sévèrement qu'elle est puissante. On la mesure plutôt chargée : une courte rafale d'images (sa fréquence
-     * monte en quelques dizaines de millisecondes), du niveau le plus fin vers le plus grossier, chacun en trois
-     * images dont on garde la plus rapide. Le premier niveau dont l'image tient dans GPU_SHARE de l'intervalle entre
-     * deux images est retenu : la puce garde alors l'essentiel de sa puissance libre et retombe à une fréquence
-     * modérée. Mesure faite une fois par puce, taille d'écran, cadence et version de l'app, puis gardée.
+     * sévèrement qu'elle est puissante. On la mesure plutôt chargée : une courte rafale d'images, d'abord jusqu'à
+     * ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau du plus grossier au plus fin,
+     * en trois images dont on garde la plus rapide. Le plus fin dont l'image tient dans GPU_SHARE de l'intervalle
+     * entre deux images est retenu : la puce garde alors l'essentiel de sa puissance libre et retombe à une
+     * fréquence modérée. Mesure faite à chaque installation, pour cette taille d'écran et cette cadence, puis gardée
+     * (refaite si le téléphone était chaud, voir onDrawFrame). heat : état thermique d'Android, pour le journal.
      */
-    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh) {
+    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh, int heat) {
         long start = System.nanoTime();
         float period = 1000f / (fps <= 0 ? 60 : fps), target = GPU_SHARE * period;
         int top = AUTO_SCALE.length - 1, chosen = 0;
-        StringBuilder log = new StringBuilder();
-        for (int i = 0; i < 8 && System.nanoTime() - start < 300_000_000L; i++) timedFrame(pr, top, full, vx, vy, vw, vh);
-        for (int level = top; level >= 0; level--) {
-            float best = Float.MAX_VALUE;
-            for (int i = 0; i < 3; i++) best = Math.min(best, timedFrame(pr, level, full, vx, vy, vw, vh));
-            log.append(' ').append(level).append(" : ").append(Math.round(best * 10f) / 10f).append(" ms,");
-            if (best <= target) {
-                chosen = level;
-                break;
-            }
-            if (System.nanoTime() - start > 1_500_000_000L) break;     // puce lente : le niveau le plus bas
+        StringBuilder log = new StringBuilder(" montée");
+        // La puce monte en fréquence par paliers : des images au niveau moyen jusqu'à ce que leur durée cesse de
+        // baisser (quatre de suite sans gagner 3 %, après 0,4 s au moins), 1,5 s au plus.
+        float best = Float.MAX_VALUE;
+        for (int n = 0, stall = 0; n < 80; n++) {
+            float t = timedFrame(pr, 2, full, vx, vy, vw, vh);
+            log.append(' ').append(Math.round(t * 10f) / 10f);
+            stall = t < best * 0.97f ? 0 : stall + 1;
+            best = Math.min(best, t);
+            long el = System.nanoTime() - start;
+            if ((stall >= 4 && el > 400_000_000L) || el > 1_500_000_000L) break;
         }
-        saveCalibration(chosen);
+        log.append(" ms ;");
+        for (int level = 0; level <= top; level++) {
+            float b = Float.MAX_VALUE;
+            for (int i = 0; i < 3; i++) b = Math.min(b, timedFrame(pr, level, full, vx, vy, vw, vh));
+            log.append(' ').append(level).append(" : ").append(Math.round(b * 10f) / 10f).append(" ms,");
+            if (b > target) break;
+            chosen = level;
+            if (System.nanoTime() - start > 3_000_000_000L) break;
+        }
         Log.i(TAG, "qualité auto : niveau " + chosen + " pour " + gpuName + " en " + outW + "x" + outH + " à " + fps
-                + " images/s (cible " + Math.round(target * 10f) / 10f + " ms) :" + log + " mesure "
-                + (System.nanoTime() - start) / 1_000_000L + " ms");
+                + " images/s (cible " + Math.round(target * 10f) / 10f + " ms, état thermique " + heat + ") :" + log
+                + " mesure " + (System.nanoTime() - start) / 1_000_000L + " ms");
         return chosen;
     }
 
@@ -637,48 +701,87 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     }
 
     private String calibrationKey() {
-        return "auto." + gpuName + "|" + outW + "x" + outH + "|" + (fps <= 0 ? 60 : fps) + "|" + Updater.installedVersion(ctx);
+        return "auto.v2|" + gpuName + "|" + outW + "x" + outH + "|" + (fps <= 0 ? 60 : fps) + installTag();
+    }
+
+    /** L'installation en cours de l'app : sa version et sa date. Chaque mise à jour refait la mesure. */
+    private String installTag() {
+        long at = 0;
+        try {
+            at = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            // impossible pour son propre paquet
+        }
+        return "|" + Updater.installedVersion(ctx) + "@" + at;
     }
 
     private int loadCalibration() {
         return Params.prefs(ctx).getInt(calibrationKey(), -1);
     }
 
-    /** Garde la mesure ; celles d'une autre version de l'app sont effacées. */
-    private void saveCalibration(int level) {
+    /** Garde la mesure (et l'état thermique d'alors) ; celles d'une autre installation de l'app sont effacées. */
+    private void saveCalibration(int level, int heat) {
         SharedPreferences p = Params.prefs(ctx);
         SharedPreferences.Editor e = p.edit();
-        String version = "|" + Updater.installedVersion(ctx);
-        for (String k : p.getAll().keySet()) if (k.startsWith("auto.") && k.contains("|") && !k.endsWith(version)) e.remove(k);
+        String version = installTag();
+        for (String k : p.getAll().keySet()) {
+            if (k.startsWith("auto.") && k.contains("|") && (!k.startsWith("auto.v2|") || !k.endsWith(version))) e.remove(k);
+        }
+        e.putInt(calibrationKey(), level + 10 * heat).apply();
+    }
+
+    /**
+     * Annonce dans l'app la taille que calcule Auto en ce moment, et pourquoi elle est plus petite que la mesure :
+     * 1 chaleur, 2 retard. Écrit seulement quand cela change.
+     */
+    private void showAuto(int level, int why) {
+        if (level == shownLevel && why == shownWhy) return;
+        shownLevel = level;
+        shownWhy = why;
         float scale = AUTO_SCALE[level] * Math.min(1f, 1080f / Math.min(outW, outH));
-        e.putInt(calibrationKey(), level)
+        Params.prefs(ctx).edit()
                 .putInt("autoW", Math.max(16, Math.round(outW * scale)))
                 .putInt("autoH", Math.max(16, Math.round(outH * scale)))
+                .putInt("autoWhy", why)
                 .apply();
     }
 
     /** Chaleur : si Android prévoit de devoir ralentir la puce (API thermique), un ou deux niveaux de moins. */
     private void watchHeat() {
-        if (Build.VERSION.SDK_INT < 30) return;
         long now = System.nanoTime();
         if (heatAt != 0 && now - heatAt < 10_000_000_000L) return;     // l'API n'aime pas être interrogée souvent
         heatAt = now;
+        if (calibHeat > 0 && thermalStatus() < calibHeat) {
+            recheck = true;
+            capFps = -1;                            // plus frais que pendant la mesure : refaite à l'image suivante
+        }
+        if (Build.VERSION.SDK_INT < 30) return;
         PowerManager pm = ctx.getSystemService(PowerManager.class);
         if (pm == null) return;
         float h = pm.getThermalHeadroom(10);
+        heatLast = h;
         if (Float.isNaN(h)) return;
-        heatCap = h >= 0.95f ? capLevel - 2 : h >= 0.85f ? capLevel - 1 : AUTO_SCALE.length - 1;
+        heatStep = h >= 0.95f ? 2 : h >= 0.85f ? 1 : 0;
+    }
+
+    /** État thermique d'Android (10 et plus) : 0 frais, 1 léger, 2 modéré, 3 sévère, etc. ; 0 sans l'API. */
+    private int thermalStatus() {
+        if (Build.VERSION.SDK_INT < 29) return 0;
+        PowerManager pm = ctx.getSystemService(PowerManager.class);
+        return pm == null ? 0 : Math.max(0, Math.min(9, pm.getCurrentThermalStatus()));
     }
 
     /**
-     * Garde-fou : la fréquence aurait dû monter si la charge le demandait ; si les images restent en retard (plus de
-     * 90 % de l'intervalle, trois mesures de suite), la puce n'y arrive pas (bridée, ou mesure trompée) : un niveau
-     * de moins, pour quelques minutes.
+     * Garde-fou. Le gouverneur de fréquence garde exprès la puce lente tant que les images tiennent dans leur
+     * intervalle (mesuré sur un Adreno 840 : 160 à 420 MHz, des images de 20 à 28 ms pour 33 ms) : une image lente
+     * ne dit donc rien de la puce, et baisser d'un niveau pour si peu le pousserait à ralentir encore, jusqu'à Éco.
+     * Seule une image plus longue que l'intervalle entier manque son tour ; quatre mesures de suite ainsi, la puce
+     * n'y arrive pas (bridée, ou mesure trompée) : un niveau de moins pour quelques minutes.
      */
     private void adapt(float ms) {
         float period = 1000f / (fps <= 0 ? 60 : fps);
-        if (ms > 0.9f * period) {
-            if (++late >= 3) {
+        if (ms > period) {
+            if (++late >= 4) {
                 lateCap = Math.max(0, autoLevel - 1);
                 lateHold = 150;
                 late = 0;
