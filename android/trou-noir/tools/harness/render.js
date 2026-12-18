@@ -9,7 +9,16 @@ const os = require('os');
 const { spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+// Chrome : celui de Windows, ou google-chrome ailleurs (la variable CHROME en choisit un autre). WebGL passe par
+// Direct3D sous Windows ; sur un serveur Linux sans carte graphique, par SwiftShader, le rendu logiciel de Chrome
+// (plus lent). CHROME_ANGLE choisit un autre moteur (gl, vulkan...).
+const WIN = process.platform === 'win32';
+const CHROME = process.env.CHROME || (WIN ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
+const ANGLE = process.env.CHROME_ANGLE || (WIN ? 'd3d11' : 'swiftshader');
+const EXTRA = [
+  ...(ANGLE === 'swiftshader' ? ['--enable-unsafe-swiftshader'] : []),
+  ...(!WIN && process.getuid && process.getuid() === 0 ? ['--no-sandbox'] : []),     // root (conteneur, VPS)
+];
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.glsl': 'text/plain', '.frag': 'text/plain', '.vert': 'text/plain' };
 
 function serve() {
@@ -38,7 +47,7 @@ async function main() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'bh-chrome-'));
   const port = 9300 + Math.floor(Math.random() * 400);
   const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=' + port, '--user-data-dir=' + profile,
-    '--no-first-run', '--disable-extensions', '--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=d3d11',
+    '--no-first-run', '--disable-extensions', '--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=' + ANGLE, ...EXTRA,
     '--disable-background-timer-throttling', '--window-size=600,900', 'about:blank'], { stdio: 'ignore' });
   let ws;
   try {
