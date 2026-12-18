@@ -72,25 +72,35 @@ window.wallpaperPropertyListener = {
 
 let floatOK = false, targets = null, progs = null, tex = {}, skyW = 1;
 
-function shader(type, name, code) {
+function shader(type, name, code, defs) {
   const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n'
-    + (floatOK ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '');
+    + (floatOK ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '') + (defs || '');
   const s = gl.createShader(type);
   gl.shaderSource(s, head + TN.shaders['common.glsl'] + '\n#line 1\n' + code.replace('#include "sky.glsl"', TN.shaders['sky.glsl']));
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + ' : ' + gl.getShaderInfoLog(s));
   return s;
 }
-function program(vs, fs) {
+function program(vs, fs, defs) {
   const p = gl.createProgram();
-  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs, TN.shaders[vs]));
-  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs, TN.shaders[fs]));
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs, TN.shaders[vs], defs));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs, TN.shaders[fs], defs));
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(vs + '+' + fs + ' : ' + gl.getProgramInfoLog(p));
   const uni = [];
   const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
   for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); uni.push({ name: a.name, type: a.type, loc: gl.getUniformLocation(p, a.name) }); }
   return { p, uni };
+}
+// Programme de la scène : jets éteints, il est compilé sans leur code, qui ralentit toute la scène même sauté (voir
+// sceneFor dans BlackHoleRenderer.java). Chaque version est compilée à la première image qui la demande, puis gardée.
+function sceneFor(jets) {
+  if (jets > 0) return progs.sceneJets || (progs.sceneJets = program('scene.vert', 'scene.frag'));
+  if (!progs.sceneNoJets) {
+    try { progs.sceneNoJets = program('scene.vert', 'scene.frag', '#define NO_JETS\n'); }
+    catch (e) { console.error(e); progs.sceneNoJets = sceneFor(1); }      // la scène complète la remplace
+  }
+  return progs.sceneNoJets;
 }
 function use(pr, values, samplers) {
   gl.useProgram(pr.p);
@@ -185,9 +195,10 @@ function texture(img, internal, fmt) {
 async function init() {
   floatOK = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
   progs = {
-    scene: program('scene.vert', 'scene.frag'), down: program('fullscreen.vert', 'bloom_down.frag'),
-    up: program('fullscreen.vert', 'bloom_up.frag'), comp: program('scene.vert', 'composite.frag'),   // caméra de la scène : ciel
+    down: program('fullscreen.vert', 'bloom_down.frag'), up: program('fullscreen.vert', 'bloom_up.frag'),
+    comp: program('scene.vert', 'composite.frag'),   // caméra de la scène : ciel
   };
+  sceneFor(P.jets);                                  // celle des réglages du moment ; l'autre à la demande
   const [noise, sky] = await Promise.all([loadImage('textures/noise.png'), loadImage('textures/sky.jpg')]);
   tex.noise = texture(noise, gl.RGB8, gl.RGB);
   if (sky) {
@@ -254,7 +265,7 @@ function render(dt) {
   U.uSpread = spread; U.uBloomNorm = 1 / norm;
 
   gl.bindVertexArray(null);
-  use(progs.scene, U, { uNoise: tex.noise, uSky: tex.sky });
+  use(sceneFor(U.uJets), U, { uNoise: tex.noise, uSky: tex.sky });
   draw(targets.scene);
   let prev = targets.scene;
   for (let i = 0; i < targets.down.length; i++) {

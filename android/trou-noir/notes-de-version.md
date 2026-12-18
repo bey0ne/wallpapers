@@ -1,8 +1,8 @@
-Éco, Moyenne et Haute gardent maintenant la lumière de l'Ultra : plus de voile clair sous l'ombre.
+Un rendu plus léger : la puce graphique travaille moins pour la même image.
 
-- Le halo autour des parties claires partait de l'image réduite. En Éco, il couvrait deux fois plus d'écran qu'en Ultra et versait leur lumière dans l'ombre. Il part maintenant de la taille de l'écran : c'est le même dans toutes les qualités.
-- Le gaz du disque était filtré à la finesse de l'image réduite, et son motif recalculé sur moins de couches de détail : il en sortait plus contrasté et plus clair. Chaque point de l'image réduite rend maintenant la moyenne de ce que l'écran montrerait en pleine résolution.
-- Sur la vue de test, sous l'ombre, l'Éco était 14,8 niveaux (sur 255) plus clair que la référence ; il ne l'est plus que de 3,9. L'Ultra (1,3) ne change pas. Le voile disparaît sans rien flouter.
-- Coût : pour le gaz, rien de mesurable. Le halo coûte en Éco ce qu'il coûtait déjà en Ultra : environ 0,6 ms de plus par image, mesuré sur PC.
+- Les jets se calculaient à chaque pas du rayon, dans la boucle principale de la scène. Même éteints, leur code la ralentissait. Ils ont maintenant leur propre boucle, qui ne calcule que près de leur axe, et la scène est compilée sans eux quand ils sont éteints.
+- Mesuré sur un Snapdragon 8 Elite Gen 5 : la scène prend 7 à 11 % de temps en moins avec les jets allumés, et 19 à 21 % de moins avec les jets éteints. L'image entière prend 7 % de temps en moins. Chaque qualité coûte donc moins : Auto a plus de marge. Quand le téléphone est chaud, Auto baisse toujours la qualité pour le ménager.
+- Jets éteints, l'image est identique au pixel près. Jets allumés, elle change d'au plus 7 niveaux sur 255, sur moins de 0,1 % des pixels.
+- La version PC (Wallpaper Engine) reçoit le même changement.
 
-**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.1.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.
+**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.2.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.

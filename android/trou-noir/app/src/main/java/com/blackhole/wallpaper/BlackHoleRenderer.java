@@ -82,7 +82,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     volatile boolean statFloat;
     private volatile Capture pendingCapture;
 
-    private Program scene, down, up, comp;
+    private Program sceneJets, sceneNoJets, down, up, comp;     // scène avec et sans le code des jets (sceneFor)
+    private String commonSrc;
     private int vao, texNoise, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens, tSkyLow;
     private float skyW = 1f;
     private boolean floatTargets, ready;
@@ -164,10 +165,12 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 }
             }
             String common = Params.readAsset(ctx, "shaders/common.glsl");
-            scene = program(common, "scene.vert", "scene.frag");
-            down = program(common, "fullscreen.vert", "bloom_down.frag");
-            up = program(common, "fullscreen.vert", "bloom_up.frag");
-            comp = program(common, "scene.vert", "composite.frag");      // caméra de la scène : étoiles
+            commonSrc = common;
+            sceneJets = sceneNoJets = null;
+            sceneFor(params);                           // celle des réglages du moment ; l'autre à la demande
+            down = program(common, "fullscreen.vert", "bloom_down.frag", "");
+            up = program(common, "fullscreen.vert", "bloom_up.frag", "");
+            comp = program(common, "scene.vert", "composite.frag", "");      // caméra de la scène : étoiles
             int[] id = new int[1];
             GLES30.glGenVertexArrays(1, id, 0);
             vao = id[0];
@@ -195,9 +198,9 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         outH = Math.max(1, height);
     }
 
-    private int compile(int type, String name, String common) throws IOException {
+    private int compile(int type, String name, String common, String defs) throws IOException {
         String head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
-                + (floatTargets ? "#define HDR_FLOAT\n#define DEFERRED_SKY\n" : "");
+                + (floatTargets ? "#define HDR_FLOAT\n#define DEFERRED_SKY\n" : "") + defs;
         int s = GLES30.glCreateShader(type);
         String src = Params.readAsset(ctx, "shaders/" + name);
         if (src.contains("#include \"sky.glsl\"")) src = src.replace("#include \"sky.glsl\"", Params.readAsset(ctx, "shaders/sky.glsl"));
@@ -213,8 +216,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         return s;
     }
 
-    private Program program(String common, String vs, String fs) throws IOException {
-        int v = compile(GLES30.GL_VERTEX_SHADER, vs, common), f = compile(GLES30.GL_FRAGMENT_SHADER, fs, common);
+    private Program program(String common, String vs, String fs, String defs) throws IOException {
+        int v = compile(GLES30.GL_VERTEX_SHADER, vs, common, defs), f = compile(GLES30.GL_FRAGMENT_SHADER, fs, common, defs);
         Program p = new Program();
         p.id = GLES30.glCreateProgram();
         GLES30.glAttachShader(p.id, v);
@@ -236,6 +239,32 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             p.locs[i] = GLES30.glGetUniformLocation(p.id, p.names[i]);
         }
         return p;
+    }
+
+    /**
+     * Programme de la scène pour ces valeurs. Jets éteints, il est compilé sans leur code : présent mais sauté, ce
+     * code ralentit toute la scène (mesuré sur un Adreno 840 en Moyenne : 3,84 ms au lieu de 3,25 ms, à image
+     * identique). Chaque version est compilée à la première image qui la demande, puis gardée.
+     */
+    private Program sceneFor(HashMap<String, float[]> pr) {
+        try {
+            if (value(pr, "uJets", 0f) > 0f) {
+                if (sceneJets == null) sceneJets = program(commonSrc, "scene.vert", "scene.frag", "");
+                return sceneJets;
+            }
+            if (sceneNoJets == null) {
+                try {
+                    sceneNoJets = program(commonSrc, "scene.vert", "scene.frag", "#define NO_JETS\n");
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "scène sans jets impossible : la scène complète la remplace", e);
+                    if (sceneJets == null) sceneJets = program(commonSrc, "scene.vert", "scene.frag", "");
+                    sceneNoJets = sceneJets;
+                }
+            }
+            return sceneNoJets;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static int newTexture(int wrapS, int wrapT, int minFilter) {
@@ -473,7 +502,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         cNorm[0] = 1f / Math.max(norm, 1e-3f);
 
         GLES30.glBindVertexArray(vao);
-        use(scene, pr);
+        use(sceneFor(pr), pr);
         draw(sceneT);
         Target prev = sceneT;
         for (int i = 0; i < downT.length; i++) {

@@ -307,6 +307,7 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
 // ---------------------------------------------------------------------------------------------------
 float erfA(float x) { return sign(x) * sqrt(1.0 - exp(-1.2732 * x * x)); }
 
+#ifndef NO_JETS
 // Lumière d'un jet (gaussien autour de l'axe du disque) le long d'un segment du rayon.
 vec3 jetSegment(vec3 a, vec3 b) {
     vec3 ab = b - a;
@@ -329,11 +330,27 @@ vec3 jetSegment(vec3 a, vec3 b) {
     float knots = mix(textureLod(uNoise, kuv, 2.0).r, textureLod(uNoise, kuv * vec2(3.1, 1.0) + 0.47, 1.0).g, 0.4);
     return uJetCol * (uJets * 1.5 * along * env * (0.55 + 0.9 * knots));
 }
+#endif
 
 // Constantes du rayon pour les cellules du disque (fixées au début de main).
 float gK, gAn, gPhin, gSig, gIsig, gDpsi, gNy, gSgn, gLz, gTurns;
 float gW3 = 1.0, gPhi3 = 0.0;                     // poids de la 3e traversée et son entrée (caméra dans le disque)
 vec3 gEr, gEt;
+
+#ifndef NO_JETS
+// Le rayon peut-il passer dans un jet entre les angles p1 et p2 de son plan ? Un jet n'éclaire qu'à moins de
+// 0,68 + 0,13 × sa hauteur de l'axe (plus loin, sa lumière tombe sous le millième). Un point du plan du rayon à
+// l'angle p et à la distance r = 1 / u du trou est à la hauteur r A et à r √(1 - A²) de l'axe, où
+// A = An cos(p - phin) : il ne peut être dans un jet que si √(1 - A²) ≤ 0,68 u + 0,13 |A|. Le test prend le plus
+// grand |A| du segment et son plus grand u, élargi de 10 % (la corde passe un peu plus près du trou que ses
+// bouts), avec de la marge (1 et 0,2 au lieu de 0,68 et 0,13).
+bool jetReach(float p1, float p2, float uMax) {
+    float c = max(abs(cos(p1 - gPhin)), abs(cos(p2 - gPhin)));
+    if (floor((p1 - gPhin) / PI) != floor((p2 - gPhin) / PI)) c = 1.0;     // le segment passe par |A| = An
+    float A = gAn * c;
+    return sqrt(max(1.0 - A * A, 0.0)) <= 1.1 * uMax + 0.2 * A;
+}
+#endif
 
 // Le rayon (u, v) à phi + d, depuis son état (u, v) en phi : développement limité à l'ordre 3.
 vec2 rayAt(float d, float u, float v) {
@@ -623,6 +640,9 @@ void main() {
 
     vec3 C = vec3(0.0);
     float T = 0.0;
+#ifndef NO_JETS
+    vec3 tCross = vec3(0.0);                          // transmission derrière chaque traversée (pour les jets)
+#endif
     bool escaped = false;
     float phiEsc = 0.0, fpSky = pix;
     float u0 = u, v0 = v, jv0 = jv;
@@ -638,7 +658,9 @@ void main() {
         float phi = 0.0;
         vec3 Cp = vec3(0.0);
         float Tp = 1.0;
-        vec3 pj = vCam;
+#ifndef NO_JETS
+        int nX = 0;
+#endif
         escaped = false;
 
         for (int i = 0; i < 128; i++) {
@@ -659,6 +681,10 @@ void main() {
                 sNext = cHi;
                 gAnchorPhi = nextAnchor;
                 if (cHi > pEnd - 1.0e-4 * wk) {
+#ifndef NO_JETS
+                    tCross += (wt * (Tp < 0.004 ? 0.0 : Tp)) * vec3(nX == 0 ? 1.0 : 0.0, nX == 1 ? 1.0 : 0.0, nX >= 2 ? 1.0 : 0.0);
+                    nX++;
+#endif
                     if (cam && merged) mc = 2; else { mc++; cen += PI; }
                     sNext = mc > 1 ? BIG : cen - del;
                     gAnchorPhi = 1.0;
@@ -686,7 +712,6 @@ void main() {
             if (un <= 0.0) {                          // le rayon repart à l'infini
                 float t = u / (u - un);
                 phiEsc = phi + h * t;
-                if (uJets > 0.0) Cp += Tp * jetSegment(pj, pj + (cos(phiEsc) * er + sin(phiEsc) * et) * 80.0);
                 float ve = min(mix(v, vn, t), -1.0e-6);
                 fpSky = max(abs(mix(ju, jn, t) / ve), abs(sin(phiEsc)) * dpsi);
                 escaped = true;
@@ -694,16 +719,52 @@ void main() {
             }
             if (un >= 1.0) break;                     // englouti par l'horizon
             phi = tgt; u = un; v = vn; ju = jn; jv = wn;
-            if (uJets > 0.0) {
-                vec3 pn = (cos(phi) * er + sin(phi) * et) / u;
-                Cp += Tp * jetSegment(pj, pn);
-                pj = pn;
-            }
             if (phi > MAX_SWEEP) break;
         }
         C += wt * Cp;
         T += wt * Tp;
     }
+
+#ifndef NO_JETS
+    // Jets : le rayon est retracé à part, sans le disque, et seuls les pas qui passent près de l'axe calculent leur
+    // lumière (jetReach). Dans la boucle principale, les jets la ralentissaient de 8 à 11 %, et encore de 7 % une fois
+    // éteints, leur code restant présent (mesuré sur un Adreno 840, en Moyenne). Leur lumière est nulle dans
+    // l'épaisseur du disque : entre deux traversées, elle passe la transmission laissée par les précédentes (tCross,
+    // pondérée comme les deux découpes), qui change de valeur au milieu de chaque traversée. Le pas est hmax, pris
+    // depuis la caméra, et non celui de la boucle principale, calé sur les cellules : la lumière des jets change à
+    // peine (mesuré sur 7 vues : au plus 20 niveaux sur 255, et plus de 2 niveaux sur 0,1 % des pixels au plus).
+    if (uJets > 0.0) {
+        float uj = u0, vj = v0, pp = 0.0;
+        vec3 pj = vCam, Cj = vec3(0.0);
+        float x0 = s0 < BIG ? c0 : BIG;                // milieu de la première traversée
+        for (int i = 0; i < 128; i++) {
+            float h = hmax, hh = 0.5 * h;
+            float a1 = uj * (K * uj - 1.0);
+            float u2 = uj + hh * vj, v2 = vj + hh * a1;
+            float a2 = u2 * (K * u2 - 1.0);
+            float u3 = uj + hh * v2, v3 = vj + hh * a2;
+            float a3 = u3 * (K * u3 - 1.0);
+            float u4 = uj + h * v3, v4 = vj + h * a3;
+            float a4 = u4 * (K * u4 - 1.0);
+            float h6 = h / 6.0;
+            float un = uj + h6 * (vj + 2.0 * (v2 + v3) + v4);
+            float vn = vj + h6 * (a1 + 2.0 * (a2 + a3) + a4);
+            float Tj = pp < x0 ? 1.0 : pp < x0 + PI ? tCross.x : pp < x0 + TAU ? tCross.y : tCross.z;
+            if (un <= 0.0) {                          // le rayon repart à l'infini
+                float pe = pp + h * uj / (uj - un);
+                if (jetReach(pp, pe, uj)) Cj += Tj * jetSegment(pj, pj + (cos(pe) * er + sin(pe) * et) * 80.0);
+                break;
+            }
+            if (un >= 1.0) break;                     // englouti par l'horizon
+            float pn = pp + h;
+            vec3 qn = (cos(pn) * er + sin(pn) * et) / un;
+            if (jetReach(pp, pn, max(uj, un))) Cj += Tj * jetSegment(pj, qn);
+            pj = qn; pp = pn; uj = un; vj = vn;
+            if (pp > MAX_SWEEP) break;
+        }
+        C += Cj;
+    }
+#endif
 
     // Anneau de photons : la lumière qui a fait le tour du trou noir. Trop fin pour être tracé rayon par
     // rayon sans scintiller : il est dessiné analytiquement autour du paramètre d'impact critique.
