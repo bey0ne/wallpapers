@@ -116,13 +116,20 @@ vec2 quarterMass(float a, float b) {
 // Une cellule longue lit ses textures moyennées sur sa partie visible : le bruit y perd des détails, donc de la
 // variance. Les seuils appliqués ensuite (filaments, amas, couloirs de poussière, étincelles) ne sont pas
 // linéaires : appliqués tels quels à un bruit adouci, ils s'éteignent ou saturent, alors que la cellule doit
-// rendre la moyenne du motif net qu'elle couvre. On suit donc la variance ôtée au-delà de l'empreinte du pixel
-// et on prend l'espérance de chaque seuil.
+// rendre la moyenne du motif net qu'elle couvre. On suit donc la variance ôtée au-delà de l'empreinte d'un point
+// de l'écran et on prend l'espérance de chaque seuil. Le point de l'écran, et non le pixel de la scène : une scène
+// moins fine que l'écran (qualités réduites) rend ainsi, pixel par pixel, la moyenne des points qu'il couvre, et
+// garde l'éclat de la scène fine. Mesuré depuis son propre pixel, le motif s'adoucissait à mesure que la qualité
+// baisse, et ses seuils éclaircissaient le disque (de 11 % en Éco sous l'ombre).
 // Part de la variance du bruit qui subsiste quand il est lu au niveau de flou l (mesurée sur noise.png en lecture
 // trilinéaire ; une rampe suffit à partir du niveau 2, à 0,03 près), par canal : R amas doux, G filaments,
 // B grain fin. NVAR : leur variance sans flou. NMEAN : leur moyenne, vers laquelle s'estompe une octave trop fine
 // pour le pixel (s'estomper vers 0,5 assombrirait le motif adouci, d'autant plus qu'il est moyenné).
 const vec3 NVAR = vec3(0.0412, 0.0528, 0.0410);
+// Octaves d'anneaux de la qualité la plus fine. Une qualité réduite en lit moins (uOctaves) : les autres comptent
+// comme des octaves trop fines pour la cellule (à leur moyenne, leur variance dans les moments). Sans elles, le
+// motif était renormalisé sur moins d'octaves : plus contrasté, et l'image plus claire.
+const int OCTAVES = 5;
 const vec3 NMEAN = vec3(0.4829, 0.5252, 0.4940);
 vec3 noiseKeep(float l) {
     return clamp((vec3(6.4, 6.1, 5.4) - l) * vec3(0.27027, 0.22727, 0.25), 0.0, 1.0);
@@ -155,7 +162,8 @@ float edgeAvg(float r1, float r2, float v) {
 }
 
 // Une cellule du disque traversée par le rayon : émission (prémultipliée) et opacité.
-//   fr, fth   : empreinte du pixel sur le disque (en rayon, en azimut) : finesse normale du motif, bords adoucis
+//   fr, fth   : empreinte du pixel de la scène sur le disque (en rayon, en azimut) : bords adoucis. Le motif est
+//               rendu à la finesse d'un point de l'écran (kOut fois cette empreinte)
 //   frB, fthB : étendue sur laquelle la cellule est moyennée (sa partie visible), au moins l'empreinte
 //   colm      : épaisseurs de disque traversées (1 = tout le disque vu de face)
 //   haloQ     : part des couches externes (diffuses et poussiéreuses) en trois points de la partie visible qui
@@ -180,7 +188,10 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
     uint turnsP = uint(turnsScale * 0.012 + 0.5);
     float php = float(turnsP * uTick) * INV32;
     float lodBig = max(log2(max(max(fthB / TAU * 2.0, 2.0 * hw / (rs * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
-    float lodBigP = max(log2(max(max(fth / TAU * 2.0, 2.0 * hwP / (rs * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
+    // empreinte d'un point de l'écran : celle du pixel de la scène, à l'échelle de l'écran
+    float kOut = min(1.0, min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y));
+    float hwO = hwP * kOut, fthO = fth * kOut;
+    float lodBigP = max(log2(max(max(fthO / TAU * 2.0, 2.0 * hwO / (rs * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
     vec2 suv = vec2((th + sgn * php) * 2.0 - sgn * lr * 0.62, lr * 0.9 + 0.37);
     vec3 big = textureLod(uNoise, suv, lodBig).rgb;
     vec3 big2 = textureLod(uNoise, suv * vec2(2.0, 2.3) + vec2(0.41, 0.13), lodBig + 1.2).rgb;
@@ -191,13 +202,16 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
     float amp = 1.0, rows = ROWS0, reps = REPS0;
     float lod0 = log2(max(fthB / TAU * 256.0, 1.0e-3));
     float kFade = rs * 0.173275 / hw;          // atténuation d'une octave : kFade / rangées - 0,25
-    for (int j = 0; j < uOctaves; j++) {
+    for (int j = 0; j < max(uOctaves, OCTAVES); j++) {
         float a = amp;
         if (a > 0.0) {
-            float fade = clamp(kFade / rows - 0.25, 0.0, 1.0);
-            float kz = KZ0 * exp2(float(j));
-            float l = max(max(lod0 + log2(reps), log2(max(dxr * kz, 1.0e-3))), 0.0) + LODBIAS;
-            vec3 n = mix(NMEAN, ringNoise(lr, th, rows, reps, l, uint(j) * 131u, turnsScale, sgn, xr * kz), fade);
+            vec3 n = NMEAN;                    // octave que cette qualité ne lit pas : sa moyenne
+            if (j < uOctaves) {
+                float fade = clamp(kFade / rows - 0.25, 0.0, 1.0);
+                float kz = KZ0 * exp2(float(j));
+                float l = max(max(lod0 + log2(reps), log2(max(dxr * kz, 1.0e-3))), 0.0) + LODBIAS;
+                n = mix(NMEAN, ringNoise(lr, th, rows, reps, l, uint(j) * 131u, turnsScale, sgn, xr * kz), fade);
+            }
             soft += a * n.r;
             ridge += a * n.g;
             fine = n.b;
@@ -210,19 +224,20 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
     soft /= wsum;
     ridge /= wsum;
 
-    // Variance du motif que la cellule ôte au-delà de l'empreinte du pixel, octave par octave (mêmes niveaux
-    // de flou et atténuations que ci-dessus, sans lecture). Canaux R et G ; B pour la dernière octave lue.
+    // Variance du motif que la cellule ôte au-delà de l'empreinte d'un point de l'écran, octave par octave (mêmes
+    // niveaux de flou et atténuations que ci-dessus, sans lecture ; une octave non lue a tout ôté). Canaux R et G ;
+    // B pour la dernière octave.
     vec2 lost = vec2(0.0);
-    float lod0P = log2(max(fth / TAU * 256.0, 1.0e-3));
-    float kFadeP = rs * 0.173275 / hwP;
+    float lod0P = log2(max(fthO / TAU * 256.0, 1.0e-3));
+    float kFadeP = rs * 0.173275 / hwO;
     float iRows = 1.0 / ROWS0, fade = 0.0, fadeP = 0.0, l = 0.0, lP = 0.0;
     amp = 1.0;
     reps = REPS0;
-    for (int j = 0; j < uOctaves; j++) {
+    for (int j = 0; j < max(uOctaves, OCTAVES); j++) {
         float a = amp;
         if (a > 0.0) {
             float lr2 = log2(reps);
-            fade = clamp(kFade * iRows - 0.25, 0.0, 1.0);
+            fade = j < uOctaves ? clamp(kFade * iRows - 0.25, 0.0, 1.0) : 0.0;
             fadeP = clamp(kFadeP * iRows - 0.25, 0.0, 1.0);
             l = max(lod0 + lr2, 0.0) + LODBIAS;
             lP = max(lod0P + lr2, 0.0) + LODBIAS;

@@ -83,12 +83,13 @@ function freeTargets() {
   for (const t of [targets.scene, ...targets.down, ...targets.up]) { for (const x of [t.t, t.t2, t.t3]) if (x) gl.deleteTexture(x); gl.deleteFramebuffer(t.f); }
   targets = null;
 }
-function makeTargets(w, h, hdr) {
-  const key = w + 'x' + h + ':' + hdr;
+// Le halo se mesure à l'écran : ses niveaux partent de la zone dessinée (ow × oh), pas de la scène (w × h).
+function makeTargets(w, h, hdr, ow, oh) {
+  const key = w + 'x' + h + ':' + hdr + ':' + ow + 'x' + oh;
   if (targets && targets.key === key) return;
   freeTargets();
   const down = [], up = [];
-  let lw = w, lh = h;
+  let lw = ow, lh = oh;
   for (let i = 0; i < 7; i++) {
     lw = Math.max(1, lw >> 1); lh = Math.max(1, lh >> 1);
     if (i >= 3 && Math.min(lw, lh) < 6) break;
@@ -170,7 +171,7 @@ BH.render = function (o) {
   const W = o.w || 540, H = o.h || 1200;
   canvas.width = W; canvas.height = H;
   const sw = Math.max(16, Math.round(W * Q.scale)), sh = Math.max(16, Math.round(H * Q.scale));
-  makeTargets(sw, sh, hdr);
+  makeTargets(sw, sh, hdr, W, H);
   const key = hdr ? 'f' : 'i';
   if (!progs[key]) progs[key] = {
     scene: program('scene.vert', 'scene.frag', hdr), down: program('fullscreen.vert', 'bloom_down.frag', hdr),
@@ -200,7 +201,8 @@ BH.render = function (o) {
   draw(targets.scene);
   let prev = targets.scene;
   for (let i = 0; i < targets.down.length; i++) {
-    use(pg.down, { uTexel: [1 / prev.w, 1 / prev.h], uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
+    const tx = i === 0 ? [0.5 / targets.down[0].w, 0.5 / targets.down[0].h] : [1 / prev.w, 1 / prev.h];   // 1er : pas d'un pixel de l'écran
+    use(pg.down, { uTexel: tx, uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
     draw(targets.down[i]);
     prev = targets.down[i];
   }

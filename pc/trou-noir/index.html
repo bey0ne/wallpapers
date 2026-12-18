@@ -147,21 +147,22 @@ function addSkyOutput(t) {
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('sorties du ciel refusées ' + t.w + 'x' + t.h);
   return t;
 }
-function makeTargets(w, h) {
-  if (targets && targets.w === w && targets.h === h) return;
+// Le halo se mesure à l'écran : ses niveaux partent de la zone dessinée (ow × oh), pas de la scène (w × h).
+function makeTargets(w, h, ow, oh) {
+  if (targets && targets.w === w && targets.h === h && targets.ow === ow && targets.oh === oh) return;
   if (targets) for (const t of [targets.scene, ...targets.down, ...targets.up]) {
     for (const x of [t.t, t.t2, t.t3]) if (x) gl.deleteTexture(x);
     gl.deleteFramebuffer(t.f);
   }
   const down = [], up = [];
-  let lw = w, lh = h;
+  let lw = ow, lh = oh;
   for (let i = 0; i < 7; i++) {
     lw = Math.max(1, lw >> 1); lh = Math.max(1, lh >> 1);
     if (i >= 3 && Math.min(lw, lh) < 6) break;
     down.push(target(lw, lh));
   }
   for (let i = 0; i < down.length - 1; i++) up.push(target(down[i].w, down[i].h));
-  targets = { w, h, scene: floatOK ? addSkyOutput(target(w, h)) : target(w, h), down, up };
+  targets = { w, h, ow, oh, scene: floatOK ? addSkyOutput(target(w, h)) : target(w, h), down, up };
 }
 function draw(t) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
@@ -227,7 +228,7 @@ function render(dt) {
   if (cfg.quality === 0) Q.scale = Math.min(Q.scale, Math.sqrt(AUTO_PIXELS / (W * H))) * autoScale;
   for (const key of ['scale', 'steps', 'octaves', 'sheets']) if (qs.has(key)) Q[key] = +qs.get(key);   // essais
   const sw = Math.max(16, Math.round(W * Q.scale)), sh = Math.max(16, Math.round(H * Q.scale));
-  makeTargets(sw, sh);
+  makeTargets(sw, sh, W, H);
 
   const U = {};
   for (const key in P) U['u' + key[0].toUpperCase() + key.slice(1)] = P[key];
@@ -257,7 +258,8 @@ function render(dt) {
   draw(targets.scene);
   let prev = targets.scene;
   for (let i = 0; i < targets.down.length; i++) {
-    use(progs.down, { uTexel: [1 / prev.w, 1 / prev.h], uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
+    const tx = i === 0 ? [0.5 / targets.down[0].w, 0.5 / targets.down[0].h] : [1 / prev.w, 1 / prev.h];   // 1er : pas d'un pixel de l'écran
+    use(progs.down, { uTexel: tx, uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
     draw(targets.down[i]);
     prev = targets.down[i];
   }

@@ -1,7 +1,7 @@
 // Réduction de moitié, 13 échantillons (Jimenez, « Next Generation Post Processing in Call of Duty: AW »).
 // uKaris = 1 sur la première passe : moyenne pondérée qui évite le scintillement des points très lumineux.
 uniform sampler2D uSrc;
-uniform vec2 uTexel;     // 1 / taille de la source
+uniform vec2 uTexel;     // 1 / taille de la source ; au premier niveau, un pixel de l'écran (la scène peut être plus petite)
 uniform float uKaris;
 in vec2 vUv;
 out vec4 fragColor;

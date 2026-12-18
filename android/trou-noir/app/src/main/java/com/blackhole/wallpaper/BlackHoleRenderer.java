@@ -87,6 +87,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private float skyW = 1f;
     private boolean floatTargets, ready;
     private Target sceneT;
+    private int bloomW, bloomH;
     private Target[] downT = new Target[0], upT = new Target[0];
     private int outW = 1, outH = 1;
 
@@ -376,15 +377,22 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         GLES30.glDeleteFramebuffers(1, new int[]{t.fbo}, 0);
     }
 
-    private void ensureTargets(int w, int h) {
-        if (sceneT != null && sceneT.w == w && sceneT.h == h) return;
+    /**
+     * Cibles de rendu : la scène (w × h) et les niveaux du halo. Le halo se mesure à l'écran : ses niveaux partent de
+     * la zone dessinée (bw × bh), moitié, quart…, quelle que soit la finesse de la scène. Partis de la scène, ils
+     * élargissaient le halo à mesure que la qualité baisse (deux fois en Éco), et l'image s'éclaircissait.
+     */
+    private void ensureTargets(int w, int h, int bw, int bh) {
+        if (sceneT != null && sceneT.w == w && sceneT.h == h && bloomW == bw && bloomH == bh) return;
         if (sceneT != null) free(sceneT);
         for (Target t : downT) free(t);
         for (Target t : upT) free(t);
         sceneT = target(w, h);
         if (floatTargets) addSkyOutput(sceneT);
+        bloomW = bw;
+        bloomH = bh;
         Target[] d = new Target[7];
-        int n = 0, lw = w, lh = h;
+        int n = 0, lw = bw, lh = bh;
         for (int i = 0; i < 7; i++) {
             lw = Math.max(1, lw >> 1);
             lh = Math.max(1, lh >> 1);
@@ -448,7 +456,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
 
     /** Toute la chaîne : scène HDR en sw × sh, halo, puis image finale dans la zone donnée de l'écran. */
     private void pipeline(HashMap<String, float[]> pr, float[] lvl, int sw, int sh, int vx, int vy, int vw, int vh) {
-        ensureTargets(sw, sh);
+        ensureTargets(sw, sh, vw, vh);
         cRes[0] = sw;
         cRes[1] = sh;
         cOutRes[0] = vw;
@@ -469,8 +477,9 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         draw(sceneT);
         Target prev = sceneT;
         for (int i = 0; i < downT.length; i++) {
-            cTexel[0] = 1f / prev.w;
-            cTexel[1] = 1f / prev.h;
+            // premier niveau : la scène lue au pas d'un pixel de la zone dessinée, comme si elle en avait la taille
+            cTexel[0] = i == 0 ? 0.5f / downT[0].w : 1f / prev.w;
+            cTexel[1] = i == 0 ? 0.5f / downT[0].h : 1f / prev.h;
             cKaris[0] = i == 0 ? 1f : 0f;
             tSrc = prev.tex;
             use(down, pr);
