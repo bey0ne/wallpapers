@@ -22,14 +22,21 @@ flat in float vPix;
 #include "sky.glsl"
 
 // Interpolation bilinéaire faite ici, en 32 bits : le filtrage des textures se contente parfois de 16.
-// Renvoie l'angle de la lentille et l'empreinte rapportée à la taille du pixel.
+// Renvoie l'angle de la lentille et l'empreinte rapportée à la taille du pixel. Chaque point de la scène y pèse
+// selon sa transmission T (quatrième canal), comme une couleur en alpha prémultiplié. Un rayon arrêté par le disque
+// opaque, ou englouti, ne sort pas : sa lentille n'est qu'une valeur de repli (angle 0, empreinte 1e4, T = 0).
+// Mêlée à celles de ses voisins, elle tournait le ciel dans une fausse direction, très flou : un liseré clair le
+// long des bords opaques et de l'ombre, en tirets dès que la scène est plus petite que l'écran.
 vec2 lensAt(vec2 uv) {
     vec2 tc = uv * uRes - 0.5;
     vec2 i0 = floor(tc), f = tc - i0;
     ivec2 mx = ivec2(uRes) - 1;
     ivec2 a = clamp(ivec2(i0), ivec2(0), mx), b = clamp(ivec2(i0) + 1, ivec2(0), mx);
-    vec4 t = mix(mix(texelFetch(uLens, a, 0), texelFetch(uLens, ivec2(b.x, a.y), 0), f.x),
-                 mix(texelFetch(uLens, ivec2(a.x, b.y), 0), texelFetch(uLens, b, 0), f.x), f.y);
+    vec4 l00 = texelFetch(uLens, a, 0), l10 = texelFetch(uLens, ivec2(b.x, a.y), 0),
+         l01 = texelFetch(uLens, ivec2(a.x, b.y), 0), l11 = texelFetch(uLens, b, 0);
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y)
+           * vec4(l00.w, l10.w, l01.w, l11.w);
+    vec3 t = (w.x * l00.xyz + w.y * l10.xyz + w.z * l01.xyz + w.w * l11.xyz) / max(w.x + w.y + w.z + w.w, 1.0e-20);
     return vec2(t.x + t.y, t.z);
 }
 #endif

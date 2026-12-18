@@ -27,9 +27,10 @@ layout(location = 0) out vec4 fragColor;
 // Le ciel est refait à la résolution de l'écran par composite.frag (sinon, en Éco ou en Normale, ses étoiles
 // prendraient la taille d'un pixel de la scène, puis seraient agrandies). Il lui faut : la transmission T
 // (alpha de fragColor) ; l'angle dont la lentille fait tourner le rayon dans son plan orbital (en deux
-// demi-flottants, la valeur arrondie puis le reste, pour garder la précision des 32 bits) et l'empreinte du
-// pixel sur le ciel rapportée à sa taille (fragLens) ; le ciel tel que la scène le voit (fragSky), qu'il
-// retire de fragColor. fragColor garde ce ciel pour le halo (bloom), qui ne voit pas les détails fins.
+// demi-flottants, la valeur arrondie puis le reste, pour garder la précision des 32 bits), l'empreinte du
+// pixel sur le ciel rapportée à sa taille et, encore, T : le poids du point quand la lentille est interpolée
+// (fragLens) ; le ciel tel que la scène le voit (fragSky), qu'il retire de fragColor. fragColor garde ce ciel
+// pour le halo (bloom), qui ne voit pas les détails fins.
 layout(location = 1) out vec4 fragLens;
 layout(location = 2) out vec4 fragSky;
 #endif
@@ -706,7 +707,7 @@ void main() {
 
     float Ts = 0.0;
     vec3 sky = vec3(0.0);
-    vec4 lens = vec4(0.0, 0.0, 1.0e4, 0.0);        // rayon englouti : empreinte immense, pas d'étoile
+    vec4 lens = vec4(0.0, 0.0, 1.0e4, 0.0);        // rayon arrêté ou englouti : pas de ciel, poids nul
     if (escaped) {
         vec3 dinf = cos(phiEsc) * er + sin(phiEsc) * et;
         // Étoiles à la taille d'un point de l'écran ; plus petites qu'un pixel de la scène, elles sont
@@ -716,7 +717,7 @@ void main() {
         Ts = T;
         float turn = phiEsc - (PI - atan(sinA, cosA));    // le pixel regarde à π − A de er, le rayon part à phiEsc
         float hi = unpackHalf2x16(packHalf2x16(vec2(turn, 0.0))).x;
-        lens = vec4(hi, turn - hi, fpSky / pix, 0.0);
+        lens = vec4(hi, turn - hi, fpSky / pix, T);
     }
 #ifdef DEFERRED_SKY
     fragColor = vec4(encodeHDR(C + sky), Ts);
