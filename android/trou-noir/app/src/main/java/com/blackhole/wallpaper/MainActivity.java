@@ -145,6 +145,9 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
     private static final class Snapshot {
         final HashMap<String, float[]> values = new HashMap<>();
         String presetId;
+        int quality, fps;                     // les options aussi : reprendre le fond d'écran peut les changer
+        boolean gyro, scroll, saver;
+        float parallax;
     }
 
     private final Params p = new Params();
@@ -1633,6 +1636,12 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         Snapshot s = new Snapshot();
         Params.copy(p.v, s.values);
         s.presetId = p.presetId;
+        s.quality = p.quality;
+        s.fps = p.fps;
+        s.gyro = p.gyro;
+        s.scroll = p.scroll;
+        s.saver = p.saver;
+        s.parallax = p.parallax;
         undo.push(s);
         while (undo.size() > 40) undo.removeLast();
         undoBtn.setAlpha(1f);
@@ -1654,17 +1663,53 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         p.v.clear();
         Params.copy(s.values, p.v);
         p.presetId = s.presetId;
+        p.quality = s.quality;
+        p.fps = s.fps;
+        p.gyro = s.gyro;
+        p.scroll = s.scroll;
+        p.saver = s.saver;
+        p.parallax = s.parallax;
+        applyOptions();
         undoBtn.setAlpha(undo.isEmpty() ? 0.4f : 1f);
         afterJump();
     }
 
+    /**
+     * « Revenir » : au modèle d'origine, ou aux réglages appliqués au fond d'écran quand ceux de l'écran en diffèrent
+     * (changés à la main, autre modèle, retour au modèle...). Le fond d'écran garde toujours sa version à part.
+     */
     private void reset() {
         Params.Preset b = base();
-        if (b == null) b = Params.builtin().get(0);
+        final Params.Preset model = b != null ? b : Params.builtin().get(0);
+        if (!p.differsFromApplied(this)) {
+            resetTo(model);
+            return;
+        }
+        CharSequence[] items = {getString(R.string.back_applied), getString(R.string.back_model, model.name)};
+        show(new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(R.string.back_title)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) restoreApplied();
+                    else resetTo(model);
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .create());
+    }
+
+    private void resetTo(Params.Preset model) {
         pushUndo();
-        p.apply(b, false);
+        p.apply(model, false);
         afterJump();
         toast(R.string.reset_done);
+    }
+
+    /** Reprend la version du fond d'écran : valeurs, modèle et options, comme au dernier « Appliquer ». */
+    private void restoreApplied() {
+        pushUndo();
+        p.load(this, true);
+        applyOptions();
+        afterJump();
+        toast(R.string.applied_restored);
     }
 
     private void surprise() {

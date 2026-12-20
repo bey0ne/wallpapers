@@ -19,10 +19,14 @@
     <string name="hide_settings">Voir en plein écran</string>
     <string name="show_settings">Afficher les réglages</string>
     <string name="undo">Annuler le dernier changement</string>
-    <string name="reset">Revenir au modèle d\'origine</string>
+    <string name="reset">Revenir au modèle d\'origine ou aux réglages du fond d\'écran</string>
     <string name="surprise">Tirer un trou noir au hasard</string>
     <string name="nothing_to_undo">Rien à annuler</string>
     <string name="reset_done">Modèle d\'origine rétabli</string>
+    <string name="back_title">Revenir à…</string>
+    <string name="back_applied">Les réglages appliqués au fond d\'écran</string>
+    <string name="back_model">Le modèle d\'origine (%1$s)</string>
+    <string name="applied_restored">Réglages du fond d\'écran repris</string>
 
     <string name="first_hint">Glissez pour le déplacer, pincez pour l\'agrandir, touchez pour le voir en plein écran.</string>
     <string name="gesture_hint">Sur l\'aperçu : un doigt déplace le trou noir. Deux doigts changent sa taille en les écartant, le font pivoter en tournant, et l\'inclinent en glissant vers le haut ou le bas.</string>
