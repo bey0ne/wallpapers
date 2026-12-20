@@ -124,8 +124,12 @@ void main() {
     c *= vig;
 
     c = toSRGB(c);
+    // Tramage contre les paliers (1/255) : bruit « interleaved gradient », régulier mais invisible à cette force.
+    // Grain : un vrai hasard (pcg3d), renouvelé à chaque image. Porté à la force du grain, le motif régulier du
+    // tramage se voyait comme un damier fin.
     vec2 px = gl_FragCoord.xy + vec2(uFrame * 5.588238, uFrame * 3.1415927);
     float n1 = ign(px), n2 = ign(px + vec2(41.0, 17.0));
-    c += (n1 + n2 - 1.0) * (1.0 / 255.0 + uGrain * 0.045 * (1.0 - 0.6 * l / (l + 0.4)));
+    vec3 gr = hash3(uvec3(uvec2(gl_FragCoord.xy), uint(uFrame)));
+    c += (n1 + n2 - 1.0) * (1.0 / 255.0) + (gr.x + gr.y - 1.0) * (uGrain * 0.045 * (1.0 - 0.6 * l / (l + 0.4)));
     fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }

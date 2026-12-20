@@ -136,6 +136,18 @@ BH.init = async function () {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
+  const lanes = await image('textures/lanes.png');      // couloirs de poussière : répétés en x seulement
+  tex.lanes = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex.lanes);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, lanes);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');   // lu le long de la traversée (textureGrad)
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  else BH.log.push('filtrage anisotrope absent : couloirs de poussière plus flous');
+
   const sky = await image('textures/sky.jpg');
   tex.sky = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex.sky);
@@ -197,7 +209,7 @@ BH.render = function (o) {
 
   gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
   const t0 = performance.now();
-  use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky });
+  use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes });
   draw(targets.scene);
   let prev = targets.scene;
   for (let i = 0; i < targets.down.length; i++) {
@@ -220,7 +232,7 @@ BH.render = function (o) {
   const out0 = {};
   if (o.bench) {                      // mesure : n fois la passe de scène seule, puis la chaîne entière
     const n = o.bench, t1 = performance.now();
-    for (let i = 0; i < n; i++) { use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky }); draw(targets.scene); }
+    for (let i = 0; i < n; i++) { use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes }); draw(targets.scene); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, targets.scene.f);
     if (hdr) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
     else gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, new Uint32Array(1));

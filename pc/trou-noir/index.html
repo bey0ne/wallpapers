@@ -199,8 +199,12 @@ async function init() {
     comp: program('scene.vert', 'composite.frag'),   // caméra de la scène : ciel
   };
   sceneFor(P.jets);                                  // celle des réglages du moment ; l'autre à la demande
-  const [noise, sky] = await Promise.all([loadImage('textures/noise.png'), loadImage('textures/sky.jpg')]);
+  const [noise, lanes, sky] = await Promise.all([loadImage('textures/noise.png'), loadImage('textures/lanes.png'), loadImage('textures/sky.jpg')]);
   tex.noise = texture(noise, gl.RGB8, gl.RGB);
+  tex.lanes = texture(lanes, gl.R8, gl.RED);                  // couloirs de poussière : répétés en x seulement
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');   // lu le long de la traversée (textureGrad)
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
   if (sky) {
     tex.sky = texture(sky, gl.SRGB8_ALPHA8, gl.RGBA);
     skyW = sky.width;
@@ -265,7 +269,7 @@ function render(dt) {
   U.uSpread = spread; U.uBloomNorm = 1 / norm;
 
   gl.bindVertexArray(null);
-  use(sceneFor(U.uJets), U, { uNoise: tex.noise, uSky: tex.sky });
+  use(sceneFor(U.uJets), U, { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes });
   draw(targets.scene);
   let prev = targets.scene;
   for (let i = 0; i < targets.down.length; i++) {

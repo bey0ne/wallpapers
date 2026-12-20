@@ -1,8 +1,11 @@
-Un rendu plus léger : la puce graphique travaille moins pour la même image.
+Un disque plus fidèle quand on le voit presque par la tranche, immobile ou en mouvement.
 
-- Les jets se calculaient à chaque pas du rayon, dans la boucle principale de la scène. Même éteints, leur code la ralentissait. Ils ont maintenant leur propre boucle, qui ne calcule que près de leur axe, et la scène est compilée sans eux quand ils sont éteints.
-- Mesuré sur un Snapdragon 8 Elite Gen 5 : la scène prend 7 à 11 % de temps en moins avec les jets allumés, et 19 à 21 % de moins avec les jets éteints. L'image entière prend 7 % de temps en moins. Chaque qualité coûte donc moins : Auto a plus de marge. Quand le téléphone est chaud, Auto baisse toujours la qualité pour le ménager.
-- Jets éteints, l'image est identique au pixel près. Jets allumés, elle change d'au plus 7 niveaux sur 255, sur moins de 0,1 % des pixels.
-- La version PC (Wallpaper Engine) reçoit le même changement.
+- Vu presque par la tranche, le disque montrait des pans à bord droit et des dents en peigne, surtout en Ultra. Il est maintenant découpé en cellules plus courtes. Dans la zone touchée, l'écart à un rendu de référence très fin passe de 7,1 à 3,6 niveaux sur 255 (Ultra).
+- La bande grise près de l'ombre ne suivait pas le mouvement du disque quand la vue bouge. Chaque cellule est maintenant éclairée quart par quart, d'avant en arrière.
+- De fines stries verticales traversaient cette bande. Le motif des couloirs de poussière est maintenant calculé à l'avance et moyenné sur toute la longueur de chaque quart.
+- Dans les préréglages qui ont du grain, il formait un damier fin. C'est maintenant un grain aléatoire, renouvelé à chaque image.
+- Ces corrections demandent plus de calcul. Une partie est regagnée : le relief du gaz est calculé dans une boucle, et non plus en cinq copies du même code. À image identique, une image prend ainsi 8 à 13 % de temps en moins.
+- Au total, sur un Snapdragon 8 Elite Gen 5, une image demande environ 1,5 fois le temps de calcul de la 3.2. La qualité automatique y garde le même niveau qu'avec la 3.2, avec moins de marge.
+- La version PC (Wallpaper Engine) reçoit les mêmes changements.
 
-**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.2.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.
+**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.3.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.

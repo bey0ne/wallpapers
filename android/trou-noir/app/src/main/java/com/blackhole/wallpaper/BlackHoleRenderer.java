@@ -84,7 +84,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
 
     private Program sceneJets, sceneNoJets, down, up, comp;     // scène avec et sans le code des jets (sceneFor)
     private String commonSrc;
-    private int vao, texNoise, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens, tSkyLow;
+    private int vao, texNoise, texLanes, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens, tSkyLow;
     private float skyW = 1f;
     private boolean floatTargets, ready;
     private Target sceneT;
@@ -175,6 +175,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             GLES30.glGenVertexArrays(1, id, 0);
             vao = id[0];
             texNoise = loadNoise();
+            texLanes = loadLanes();
             texSky = loadSky();
             GLES30.glDisable(GLES30.GL_DEPTH_TEST);
             GLES30.glDisable(GLES30.GL_BLEND);
@@ -293,6 +294,41 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         b.recycle();
         return tex;
     }
+
+    /** Masque net des couloirs de poussière (tools/gen-lanes.js), un octet par texel ; répété en x seulement. */
+    private int loadLanes() throws IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inScaled = false;
+        o.inPremultiplied = false;
+        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap b;
+        try (InputStream in = ctx.getAssets().open("textures/lanes.png")) {
+            b = BitmapFactory.decodeStream(in, null, o);
+        }
+        if (b == null) throw new IOException("lanes.png illisible");
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        b.recycle();
+        ByteBuffer buf = ByteBuffer.allocateDirect(w * h);
+        for (int p : px) buf.put((byte) (p >> 16));                 // gris : le canal rouge suffit
+        buf.position(0);
+        int tex = newTexture(GLES30.GL_REPEAT, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, w, h, 0, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, buf);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4);
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
+        // lu le long de la traversée d'un quart de cellule (textureGrad) : filtrage anisotrope si la puce le permet
+        String ext = GLES30.glGetString(GLES30.GL_EXTENSIONS);
+        if (ext != null && ext.contains("GL_EXT_texture_filter_anisotropic")) {
+            float[] max = new float[1];
+            GLES30.glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, max, 0);
+            GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16f, max[0]));
+        }
+        return tex;
+    }
+
+    private static final int GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE, GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF;
 
     /** La Voie lactée, décodée par bandes pour ne jamais garder l'image entière en mémoire. */
     private int loadSky() {
@@ -439,6 +475,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private int samplerTex(String name) {
         switch (name) {
             case "uNoise": return texNoise;
+            case "uLanes": return texLanes;
             case "uSky": return texSky;
             case "uSrc": return tSrc;
             case "uLow": return tLow;

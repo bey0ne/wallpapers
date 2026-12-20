@@ -74,7 +74,7 @@ fs.writeFileSync(path.join(PC, 'data.js'),
   'window.TN = ' + JSON.stringify({ shaders, presets, specs, colors }) + ';\n');
 
 fs.mkdirSync(path.join(PC, 'textures'), { recursive: true });
-for (const f of ['noise.png', 'sky.jpg']) fs.copyFileSync(path.join(ASSETS, 'textures', f), path.join(PC, 'textures', f));
+for (const f of ['noise.png', 'lanes.png', 'sky.jpg']) fs.copyFileSync(path.join(ASSETS, 'textures', f), path.join(PC, 'textures', f));
 
 // --------------------------------------------------------------------------------------- project.json
 const props = {};
