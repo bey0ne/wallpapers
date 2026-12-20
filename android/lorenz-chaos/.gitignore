@@ -6,3 +6,8 @@ local.properties
 .idea/
 # copie de pc/lorenz-chaos/index.html faite à la compilation
 app/src/main/assets/index.html
+
+# Signature : la clé et ses mots de passe restent sur l'ordinateur de l'auteur
+*.keystore
+*.jks
+keystore.properties

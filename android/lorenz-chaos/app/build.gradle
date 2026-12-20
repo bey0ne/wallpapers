@@ -11,6 +11,14 @@ if (page.exists()) {
     dst.bytes = page.bytes
 }
 
+// Signature. La clé reste sur l'ordinateur de l'auteur : keystore.properties (storeFile, storePassword,
+// keyAlias, keyPassword) n'est jamais envoyé sur GitHub. Avec elle, chaque nouvelle version s'installe
+// par-dessus la précédente. Sans elle, l'APK est signé avec la clé de débogage d'Android : il s'installe
+// aussi, mais pas par-dessus une version publiée.
+def keystoreFile = rootProject.file('keystore.properties')
+def keystore = new Properties()
+if (keystoreFile.exists()) keystoreFile.withInputStream { keystore.load(it) }
+
 android {
     namespace 'io.github.bey0ne.lorenzchaos'
     compileSdk 36
@@ -27,22 +35,23 @@ android {
     }
 
     signingConfigs {
-        // clé fixe (sans valeur secrète) : chaque nouvelle version s'installe par-dessus la précédente
-        lorenz {
-            storeFile rootProject.file('lorenz.keystore')
-            storePassword 'lorenzchaos'
-            keyAlias 'lorenz'
-            keyPassword 'lorenzchaos'
+        if (keystoreFile.exists()) {
+            lorenz {
+                storeFile rootProject.file(keystore['storeFile'])
+                storePassword keystore['storePassword']
+                keyAlias keystore['keyAlias']
+                keyPassword keystore['keyPassword']
+            }
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.lorenz
+            signingConfig keystoreFile.exists() ? signingConfigs.lorenz : signingConfigs.debug
         }
         debug {
-            signingConfig signingConfigs.lorenz
+            if (keystoreFile.exists()) signingConfig signingConfigs.lorenz
         }
     }
 

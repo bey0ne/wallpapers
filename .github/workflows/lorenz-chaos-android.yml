@@ -16,24 +16,60 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      # La clé de signature n'est pas dans le dépôt. Sans les secrets LORENZ_*, rien n'est compilé ni
+      # publié, et l'APK déjà en ligne reste en place.
+      - name: Vérifier la clé de signature
+        id: key
+        env:
+          KEYSTORE: ${{ secrets.LORENZ_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::Secrets LORENZ_* absents : rien n'est publié, l'APK en ligne reste le même."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.key.outputs.ok == 'true'
 
       - uses: actions/setup-java@v4
+        if: steps.key.outputs.ok == 'true'
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.key.outputs.ok == 'true'
         with:
           gradle-version: '8.13'
 
+      - name: Préparer la signature
+        if: steps.key.outputs.ok == 'true'
+        env:
+          KEYSTORE: ${{ secrets.LORENZ_KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.LORENZ_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LORENZ_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LORENZ_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/lorenz.keystore"
+          {
+            echo "storeFile=$RUNNER_TEMP/lorenz.keystore"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/lorenz-chaos/keystore.properties
+
       - name: Compiler l'APK
+        if: steps.key.outputs.ok == 'true'
         run: gradle -p android/lorenz-chaos :app:assembleRelease --stacktrace
 
       - name: Nommer le fichier
+        if: steps.key.outputs.ok == 'true'
         run: cp android/lorenz-chaos/app/build/outputs/apk/release/app-release.apk lorenz-chaos.apk
 
       - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.ok == 'true'
         with:
           name: lorenz-chaos-apk
           path: lorenz-chaos.apk
@@ -41,6 +77,7 @@ jobs:
       # lien de téléchargement fixe, remplacé à chaque compilation :
       # https://github.com/<dépôt>/releases/download/lorenz-chaos-android/lorenz-chaos.apk
       - name: Mettre l'APK en téléchargement
+        if: steps.key.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,3 +85,7 @@ jobs:
           gh release create lorenz-chaos-android lorenz-chaos.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Lorenz Chaos pour Android" \
             --notes "Fond d'écran animé pour Android (même rendu que la version Wallpaper Engine). Télécharger lorenz-chaos.apk sur le téléphone, l'ouvrir pour l'installer, puis appuyer sur « Appliquer comme fond d'écran ». Compilé automatiquement à partir du commit ${GITHUB_SHA::7}."
+
+      - name: Effacer la clé
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lorenz.keystore" android/lorenz-chaos/keystore.properties
