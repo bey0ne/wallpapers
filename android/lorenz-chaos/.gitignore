@@ -10,4 +10,5 @@ app/src/main/assets/index.html
 # Signature : la clé et ses mots de passe restent sur l'ordinateur de l'auteur
 *.keystore
 *.jks
+*.p12
 keystore.properties

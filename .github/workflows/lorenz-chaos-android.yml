@@ -44,29 +44,22 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Préparer la signature
-        if: steps.key.outputs.ok == 'true'
-        env:
-          KEYSTORE: ${{ secrets.LORENZ_KEYSTORE }}
-          STORE_PASSWORD: ${{ secrets.LORENZ_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.LORENZ_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.LORENZ_KEY_PASSWORD }}
-        run: |
-          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/lorenz.keystore"
-          {
-            echo "storeFile=$RUNNER_TEMP/lorenz.keystore"
-            echo "storePassword=$STORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > android/lorenz-chaos/keystore.properties
-
       - name: Compiler l'APK
         if: steps.key.outputs.ok == 'true'
         run: gradle -p android/lorenz-chaos :app:assembleRelease --stacktrace
 
-      - name: Nommer le fichier
+      # nouvelle clé et lignée de clé : voir android/lorenz-chaos/signer.sh
+      - name: Signer l'APK
         if: steps.key.outputs.ok == 'true'
-        run: cp android/lorenz-chaos/app/build/outputs/apk/release/app-release.apk lorenz-chaos.apk
+        env:
+          KEYSTORE: ${{ secrets.LORENZ_KEYSTORE }}
+          PASSWORD: ${{ secrets.LORENZ_PASSWORD }}
+        run: |
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/lorenz.keystore"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=lorenz\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/lorenz.keystore" "$PASSWORD" "$PASSWORD" > android/lorenz-chaos/keystore.properties
+          bash android/lorenz-chaos/signer.sh \
+            android/lorenz-chaos/app/build/outputs/apk/release/app-release-unsigned.apk lorenz-chaos.apk
 
       - uses: actions/upload-artifact@v4
         if: steps.key.outputs.ok == 'true'
@@ -84,7 +77,7 @@ jobs:
           gh release delete lorenz-chaos-android --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
           gh release create lorenz-chaos-android lorenz-chaos.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Lorenz Chaos pour Android" \
-            --notes "Fond d'écran animé pour Android (même rendu que la version Wallpaper Engine). Télécharger lorenz-chaos.apk sur le téléphone, l'ouvrir pour l'installer, puis appuyer sur « Appliquer comme fond d'écran ». Compilé automatiquement à partir du commit ${GITHUB_SHA::7}."
+            --notes "Fond d'écran animé pour Android 9 ou plus récent (même rendu que la version Wallpaper Engine). Télécharger lorenz-chaos.apk sur le téléphone, l'ouvrir pour l'installer, puis appuyer sur « Appliquer comme fond d'écran ». Compilé automatiquement à partir du commit ${GITHUB_SHA::7}."
 
       - name: Effacer la clé
         if: always()
