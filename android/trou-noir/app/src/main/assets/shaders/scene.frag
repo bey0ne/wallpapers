@@ -80,7 +80,7 @@ vec3 ringNoise(float lr, float th01, float rows, float reps, float lod, uint see
 // Température relative du gaz (profil de Novikov-Thorne) : nulle au bord interne, 1 juste après.
 float tprof(float r) {
     float x = max(r / uInner, 1.0);
-    return pow((1.0 - inversesqrt(x)) / (x * x * x), 0.25) * 2.049;
+    return sqrt(sqrt((1.0 - inversesqrt(x)) / (x * x * x))) * 2.049;
 }
 
 vec3 ramp(float q) {
@@ -134,7 +134,8 @@ const vec3 NVAR = vec3(0.0412, 0.0528, 0.0410);
 // Octaves d'anneaux de la qualité la plus fine. Une qualité réduite en lit moins (uOctaves) : les autres comptent
 // comme des octaves trop fines pour la cellule (à leur moyenne, leur variance dans les moments). Sans elles, le
 // motif était renormalisé sur moins d'octaves : plus contrasté, et l'image plus claire.
-const int OCTAVES = 5;
+const int OCTAVES = 5;                    // borne fixe des boucles : uOctaves ne la dépasse jamais
+const float WSUM = 3.23310256;             // 1 + 0,78 + 0,78² + 0,78³ + 0,78⁴ : poids total des octaves
 const vec3 NMEAN = vec3(0.4829, 0.5252, 0.4940);
 vec3 noiseKeep(float l) {
     return clamp((vec3(6.4, 6.1, 5.4) - l) * vec3(0.27027, 0.22727, 0.25), 0.0, 1.0);
@@ -174,7 +175,7 @@ float edgeAvg(float r1, float r2, float v) {
 //   halo      : part des couches externes (diffuses et poussiéreuses) au milieu du quart
 //   hf        : part des couches externes dans toute la masse de la cellule
 vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, float xr, float dxr, float colm, float halo, float hf,
-               float rA, float rB, float g,
+               float rA, float rB, float ge, float tOut,
                float turnsScale, float sgn) {
     float hwP = 0.5 * max(fr, 1.0e-5);
     float cov = clamp((min(r + hwP, uOuter) - max(r - hwP, uInner)) / (2.0 * hwP), 0.0, 1.0);
@@ -209,31 +210,27 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
 
     // --- anneaux en rotation différentielle : de plus en plus fins et étirés le long des orbites
     // (les couches externes, diffuses, se passent des octaves fines)
-    float soft = 0.0, ridge = 0.0, fine = 0.5, wsum = 0.0;
+    float soft = 0.0, ridge = 0.0, fine = 0.5;
     float amp = 1.0, rows = ROWS0, reps = REPS0;
     float lod0 = log2(max(fthB / TAU * 256.0, 1.0e-3));
     float kFade = rs * 0.173275 / hw;          // atténuation d'une octave : kFade / rangées - 0,25
-    for (int j = 0; j < max(uOctaves, OCTAVES); j++) {
-        float a = amp;
-        if (a > 0.0) {
-            vec3 n = NMEAN;                    // octave que cette qualité ne lit pas : sa moyenne
-            if (j < uOctaves) {
-                float fade = clamp(kFade / rows - 0.25, 0.0, 1.0);
-                float kz = KZ0 * exp2(float(j));
-                float l = max(max(lod0 + log2(reps), log2(max(dxr * kz, 1.0e-3))), 0.0) + LODBIAS;
-                n = mix(NMEAN, ringNoise(lr, th, rows, reps, l, uint(j) * 131u, turnsScale, sgn, xr * kz), fade);
-            }
-            soft += a * n.r;
-            ridge += a * n.g;
-            fine = n.b;
-            wsum += a;
+    for (int j = 0; j < OCTAVES; j++) {
+        vec3 n = NMEAN;                        // octave que cette qualité ne lit pas, ou trop fine : sa moyenne
+        float fade = clamp(kFade / rows - 0.25, 0.0, 1.0);
+        if (j < uOctaves && fade > 0.0) {
+            float kz = KZ0 * exp2(float(j));
+            float l = max(max(lod0 + log2(reps), log2(max(dxr * kz, 1.0e-3))), 0.0) + LODBIAS;
+            n = mix(NMEAN, ringNoise(lr, th, rows, reps, l, uint(j) * 131u, turnsScale, sgn, xr * kz), fade);
         }
+        soft += amp * n.r;
+        ridge += amp * n.g;
+        fine = n.b;
         amp *= 0.78;
         rows *= 2.0;
         reps = floor(reps * 1.5 + 0.5);
     }
-    soft /= wsum;
-    ridge /= wsum;
+    soft *= 1.0 / WSUM;
+    ridge *= 1.0 / WSUM;
 
     // Variance du motif que la cellule ôte au-delà de l'empreinte d'un point de l'écran, octave par octave (mêmes
     // niveaux de flou et atténuations que ci-dessus, sans lecture ; une octave non lue a tout ôté). Canaux R et G ;
@@ -244,21 +241,18 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
     float iRows = 1.0 / ROWS0, fade = 0.0, fadeP = 0.0, l = 0.0, lP = 0.0;
     amp = 1.0;
     reps = REPS0;
-    for (int j = 0; j < max(uOctaves, OCTAVES); j++) {
-        float a = amp;
-        if (a > 0.0) {
-            float lr2 = log2(reps);
-            fade = j < uOctaves ? clamp(kFade * iRows - 0.25, 0.0, 1.0) : 0.0;
-            fadeP = clamp(kFadeP * iRows - 0.25, 0.0, 1.0);
-            l = max(lod0 + lr2, 0.0) + LODBIAS;
-            lP = max(lod0P + lr2, 0.0) + LODBIAS;
-            lost += a * a * max(fadeP * fadeP * noiseKeep(lP).rg - fade * fade * noiseKeep(l).rg, 0.0);
-        }
+    for (int j = 0; j < OCTAVES; j++) {
+        float lr2 = log2(reps);
+        fade = j < uOctaves ? clamp(kFade * iRows - 0.25, 0.0, 1.0) : 0.0;
+        fadeP = clamp(kFadeP * iRows - 0.25, 0.0, 1.0);
+        l = max(lod0 + lr2, 0.0) + LODBIAS;
+        lP = max(lod0P + lr2, 0.0) + LODBIAS;
+        lost += amp * amp * max(fadeP * fadeP * noiseKeep(lP).rg - fade * fade * noiseKeep(l).rg, 0.0);
         amp *= 0.78;
         iRows *= 0.5;
         reps = floor(reps * 1.5 + 0.5);
     }
-    lost *= NVAR.rg * (0.74 / (wsum * wsum));     // 0,74 : deux rangées d'anneaux mélangées, en moyenne
+    lost *= NVAR.rg * (0.74 / (WSUM * WSUM));     // 0,74 : deux rangées d'anneaux mélangées, en moyenne
     float lostFine = max(fadeP * fadeP * noiseKeep(lP).b - fade * fade * noiseKeep(l).b, 0.0) * (NVAR.b * 0.74);
 
     // --- matière : moyennes sur le motif net que couvre la cellule (voir ssMoments)
@@ -280,8 +274,6 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
                 + u * u * (0.055 * mF.x + 0.09 * mF.y + 1.045 * mF.z + 1.71 * mF.w) * GDc) / GD;
 
     // --- lumière : la température règle la couleur et l'éclat ; le décalage Doppler la déplace
-    float ge = pow(g, uDoppler);
-    float tOut = tprof(uOuter);
     float kT = 1.0 / (1.0 - tOut);
     float q0 = (tprof(lo + w * 0.1667) * ge - tOut) * kT;
     float q1 = (tprof(rs) * ge - tOut) * kT;
@@ -533,7 +525,7 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     float vc = sp.y / sp.x;
     float sn = sin(ps);
     float fth = max(abs(sn) * gDpsi, fp * abs(vc) / rc * cLim);
-    float g = sqrt(max(1.0 - 1.5 / rc, 0.06)) / max(1.0 - gSgn * 0.70711 * pow(rc, -1.5) * gLz, 0.25);
+    float g = sqrt(max(1.0 - 1.5 / rc, 0.06)) / max(1.0 - gSgn * 0.70711 * inversesqrt(rc) / rc * gLz, 0.25);
     float fc = (ps - pa) / max(pb - pa, 1.0e-9);
     float xr = (xa + (xc.x + xc.y * fc) * fc) / sAt(s0, sv, fc);
     // Le point lu glisse d'un pixel au suivant ; le motif doit être moyenné au moins sur ce glissement, sinon il est
@@ -563,6 +555,7 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     vec4 mq = gm / max(gm.x + gm.y + gm.z + gm.w, 1.0e-20);    // part de la masse de gaz de chaque quart
     vec4 rQ = vec4(rA, rq.xyz);                                  // rayon au début de chaque quart
     float fthQ = length(vec2(0.5 * abs(gNy) * min(lv, 0.25 * (pb - pa)) * (0.5 + 0.5 * cLim), fthS));
+    float ge = pow(g, uDoppler), tOut = tprof(uOuter);           // communs aux quatre quarts
     for (int k = 0; k < 4; k++) {
         if (T < 0.004) break;                                   // plus rien ne passe (même seuil que la marche)
         if (mq[k] < 1.0e-3) continue;                           // quart sans gaz
@@ -574,7 +567,7 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
         float dxk = abs((xa + (xc.x + xc.y * fb) * fb) / sAt(s0, sv, fb) - (xa + (xc.x + xc.y * fa) * fa) / sAt(s0, sv, fa));
         float rvk = abs(rq[k] - rQ[k]);
         vec4 s = shadeCell(1.0 / spk.x, atan(phk.z, phk.x) / TAU, fp, fth, sqrt(rvk * rvk + frS * frS), fthQ,
-                           xk / sk, dxk, colm * mq[k], smoothstep(0.9, 1.7, abs(xk) / sk), hf, rQ[k], rq[k], g, gTurns, gSgn);
+                           xk / sk, dxk, colm * mq[k], smoothstep(0.9, 1.7, abs(xk) / sk), hf, rQ[k], rq[k], ge, tOut, gTurns, gSgn);
         C += T * s.rgb;
         T *= 1.0 - s.a;
     }

@@ -514,8 +514,18 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    private static final int[] INV_ONE = {GLES30.GL_COLOR_ATTACHMENT0};
+    private static final int[] INV_SCENE = {GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_COLOR_ATTACHMENT2};
+    private static final int[] INV_SCREEN = {GLES30.GL_COLOR};
+
+    /**
+     * Dessine dans une cible, entièrement recouverte. Son ancien contenu est déclaré perdu : sinon une puce à tuiles
+     * (Adreno, Mali) peut le relire en mémoire avant de dessiner par-dessus, pour rien.
+     */
     private void draw(Target t) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
+        int[] old = t.tex2 != 0 ? INV_SCENE : INV_ONE;
+        GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, old.length, old, 0);
         GLES30.glViewport(0, 0, t.w, t.h);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }
@@ -568,6 +578,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         tBloom = low.tex;
         use(comp, pr);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        if (vx == 0 && vy == 0 && vw == outW && vh == outH) GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, INV_SCREEN, 0);
         GLES30.glViewport(vx, vy, vw, vh);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }

@@ -29,8 +29,8 @@ final class FramePacer implements Choreographer.FrameCallback {
     @Override
     public void doFrame(long nanos) {
         if (!running) return;
-        Choreographer.getInstance().postFrameCallback(this);
         if (fps <= 0) {                       // cadence de l'écran
+            Choreographer.getInstance().postFrameCallback(this);
             view.requestRender();
             return;
         }
@@ -40,5 +40,9 @@ final class FramePacer implements Choreographer.FrameCallback {
             next += interval;
             view.requestRender();
         }
+        // Rien à faire avant la prochaine image : on dort jusqu'à 6 ms avant elle, plutôt que de réveiller le
+        // processeur à chaque rafraîchissement de l'écran (120 fois par seconde pour 20 images).
+        long wait = (next - 6_000_000L - System.nanoTime()) / 1_000_000L;
+        Choreographer.getInstance().postFrameCallbackDelayed(this, Math.max(0L, wait));
     }
 }
