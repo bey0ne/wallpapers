@@ -1,0 +1,44 @@
+name: Trou Noir, APK de test
+
+# Temporaire, à retirer avant de fusionner : compile la branche en une app « Trou Noir (test) », installable à côté
+# de la version officielle. Signée avec la clé de débogage ; ne publie aucune version et ne lit aucun secret.
+
+on:
+  push:
+    branches: [ opti-trou-noir ]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Nom et identifiant de test
+        run: |
+          cd android/trou-noir/app
+          sed -i "s/applicationId 'com.blackhole.wallpaper'/applicationId 'com.blackhole.wallpaper.test'/" build.gradle
+          sed -i 's|<string name="app_name">Trou Noir</string>|<string name="app_name">Trou Noir (test)</string>|' src/main/res/values/strings.xml
+          grep -q "wallpaper.test'" build.gradle && grep -q 'Trou Noir (test)' src/main/res/values/strings.xml
+      - name: Compiler
+        run: gradle -p android/trou-noir assembleRelease --no-daemon
+      - name: Vérifier
+        run: |
+          cp android/trou-noir/app/build/outputs/apk/release/app-release.apk TrouNoir-test.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging TrouNoir-test.apk | head -3
+          "$bt/apksigner" verify --print-certs TrouNoir-test.apk | head -3
+          sha256sum TrouNoir-test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrouNoir-test
+          path: TrouNoir-test.apk
+          retention-days: 7
