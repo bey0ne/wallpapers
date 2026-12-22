@@ -23,6 +23,7 @@ uniform sampler2D uLanes;    // masque net des couloirs de poussière (tools/gen
 in vec2 vQ;
 flat in vec3 vCam, vFw, vRt, vUp;
 flat in float vPix;
+flat in vec3 vPal;           // palette du disque (voir scene.vert)
 #ifdef DEFERRED_SKY
 uniform sampler2D uNoise;    // bruit répétable : R amas doux, G filaments, B grain fin
 #else
@@ -66,12 +67,6 @@ const float LODBIAS = 1.0;                // flou des textures des motifs, en ni
 // ---------------------------------------------------------------------------------------------------
 // Matière du disque : un quart de cellule, sa densité, sa lumière (anneaux : voir uRow dans disk.glsl)
 // ---------------------------------------------------------------------------------------------------
-// Température relative du gaz (profil de Novikov-Thorne) : nulle au bord interne, 1 juste après.
-float tprof(float r) {
-    float y = inversesqrt(max(r / uInner, 1.0));
-    return sqrt(sqrt(1.0 - y) * y * y * y) * 2.049;
-}
-
 vec3 ramp(float q) {
     vec3 c = mix(uC3, uC2, smoothstep(0.0, 0.55, q));
     c = mix(c, uC1, smoothstep(0.45, 1.0, q));
@@ -303,10 +298,12 @@ void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float
                 + u * u * (0.055 * mF.x + 0.09 * mF.y + 1.045 * mF.z + 1.71 * mF.w) * GDc) / GD;
 
     // --- lumière : la température règle la couleur et l'éclat ; le décalage Doppler la déplace. Moyenne sur l'étendue
-    // du quart, en deux points de Gauss
-    float tOut = tprof(uOuter);
-    vec2 q = (vec2(tprof(lo + w * 0.211325), tprof(lo + w * 0.788675)) * c.ge - tOut) * (1.0 / (1.0 - tOut));
-    vec2 e = 0.5 * exp2(4.3 * (q - 1.0));
+    // du quart, en deux points de Gauss. q la situe dans la palette : 0 pour le gaz le plus froid, 1 pour le plus chaud.
+    vec2 t = vec2(tgas((lo + w * 0.211325) / uInner), tgas((lo + w * 0.788675) / uInner)) * c.ge, q = (t - vPal.x) * vPal.y;
+    // Au-delà du bout de la palette (q = 1,6 : voir ramp), où seul un fort décalage Doppler mène, l'éclat suit le
+    // rayonnement réel : la puissance 4 de la température. Prolongée, l'exponentielle le multipliait par des milliers.
+    vec2 h = max(t * vPal.z, 1.0); h *= h;
+    vec2 e = 0.5 * exp2(4.3 * (min(q, 1.6) - 1.0)) * (h * h);
     float inten = e.x + e.y, qm = dot(q, e) / inten;
     vec3 S = ramp(qm + uTurb * 0.30 * (filW - 0.45)) * (inten * (GD / density) * uDisk * 4.0);
 

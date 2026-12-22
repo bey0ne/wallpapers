@@ -219,7 +219,7 @@ BH.params = function (o) {
   return Object.assign({}, BH.presets.defaults, pr.p, o.set || {});
 };
 
-// o : { preset, set: {…}, w, h, t (s), q (0..3), scale, hdr (false = repli 10 bits), type: 'png' | 'jpeg' | 'none' }
+// o : { preset, set: {…}, w, h, t (s), q (0..3), scale, hdr (false = repli 10 bits), brut (mesure la lumière de la scène), type: 'png' | 'jpeg' | 'none' }
 BH.render = function (o) {
   const P = BH.params(o);
   const Q = Object.assign({}, QUALITY[o.q === undefined ? 3 : o.q]);
@@ -307,6 +307,12 @@ BH.render = function (o) {
     for (let i = 0; i < n; i++) { use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uNoise: tex.noise, uSky: tex.sky }); draw(null); }
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     out0.comp = Math.round((performance.now() - t1) / n * 100) / 100;
+  }
+  if (o.brut && hdr) {                // la plus vive lumière de la scène, avant le halo et la courbe de tons (NaN : calcul raté)
+    const b = new Float32Array(sw * sh * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.scene.f);
+    gl.readPixels(0, 0, sw, sh, gl.RGBA, gl.FLOAT, b);
+    out0.brut = b.reduce((m, v, i) => i % 4 < 3 ? Math.max(m, v) : m, 0);
   }
   const err = gl.getError();
   const out = Object.assign(out0, { ms: Math.round(ms * 10) / 10, scene: sw + 'x' + sh, hdr, glError: err, log: BH.log.splice(0) });

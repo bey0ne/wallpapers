@@ -1,7 +1,8 @@
 // Rend des images du fond d'écran sur le PC, avec Chrome sans fenêtre et les shaders de l'app.
 //   node tools/harness/render.js <dossier de sortie> '<liste JSON de rendus>'
 // Chaque rendu : { "name": "a", "preset": 0, "w": 540, "h": 1200, "t": 12, "q": 3, "set": { "tilt": 20 } }
-// Options : "hdr": false (repli 10 bits), "type": "jpeg", "crop": [x, y, w, h] non géré ici.
+// Options : "hdr": false (repli 10 bits), "type": "jpeg" ou "none", "crop": [x, y, w, h] non géré ici, "brut": true (affiche la
+// plus vive lumière de la scène, avant le halo : 3 à 35 pour un disque ordinaire ; des centaines font une boule blanche).
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -81,7 +82,7 @@ async function main() {
       const r = await evaluate(job.sheet ? 'BH.sheet(' + JSON.stringify(job.sheet) + ',' + job.cols + ',' + job.cw + ',' + job.ch + ',' + JSON.stringify(job.type || 'png') + ')' : 'BH.render(' + JSON.stringify(job) + ')');
       const file = path.join(outDir, (job.name || 'out') + (job.type === 'jpeg' ? '.jpg' : '.png'));
       if (r.data) fs.writeFileSync(file, Buffer.from(r.data.split(',')[1], 'base64'));
-      console.log((job.name || 'out') + ' : ' + r.ms + ' ms' + (r.comp !== undefined ? ', passe finale ' + r.comp + ' ms' : '') + ', scène ' + r.scene + ', hdr ' + r.hdr + (r.glError ? ', ERREUR GL ' + r.glError : '') + (r.log.length ? ' | ' + r.log.join(' | ') : ''));
+      console.log((job.name || 'out') + ' : ' + r.ms + ' ms' + (r.comp !== undefined ? ', passe finale ' + r.comp + ' ms' : '') + (r.brut !== undefined ? ', lumière brute ' + (+r.brut).toPrecision(3) : '') + ', scène ' + r.scene + ', hdr ' + r.hdr + (r.glError ? ', ERREUR GL ' + r.glError : '') + (r.log.length ? ' | ' + r.log.join(' | ') : ''));
     }
   } finally {
     try { if (ws) ws.close(); } catch (e) { /* rien */ }

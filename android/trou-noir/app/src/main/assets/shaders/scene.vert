@@ -6,7 +6,7 @@ uniform float uTilt;      // inclinaison de la caméra au-dessus du disque (degr
 uniform float uRoll;      // rotation de l'image (degrés)
 uniform float uSize;      // taille apparente (1 = ombre de rayon 0,18 demi-largeur)
 uniform float uAzimuth;   // position de la caméra autour de l'axe (degrés, dérive incluse)
-uniform float uOuter;     // rayon externe du disque
+uniform float uInner, uOuter;     // rayons interne et externe du disque
 uniform vec2 uParallax;   // -1..1 : gyroscope + défilement des écrans d'accueil
 uniform float uSkyYaw, uSkyPitch, uSkyRoll;   // orientation du ciel (degrés)
 
@@ -14,6 +14,7 @@ out vec2 vQ;
 out vec2 vUv;             // 0..1 sur la cible (utilisé par la passe finale)
 flat out vec3 vCam, vFw, vRt, vUp, vSky0, vSky1, vSky2;
 flat out float vPix;
+flat out vec3 vPal;       // palette du disque : température du gaz le plus froid, échelle, inverse de la température du bout
 
 const float F0 = 2.2;     // focale (demi-largeur = 1) : ~49° de champ horizontal
 
@@ -54,6 +55,14 @@ void main() {
     float cr = cos(ro), sr = sin(ro);
     vQ = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
     vPix = 2.0 / (m * F);
+
+    // La palette du disque va du gaz le plus froid (t0) au plus chaud (1, voir tgas). Le plus froid est au bord externe s'il
+    // dépasse 2,5 uInner. Dans un anneau plus étroit, il est au bord interne, où la température part de zéro (on saute un
+    // liseré, 4 % de la largeur). Avec le seul bord externe, l'échelle 1 / (1 - t0) explosait quand ce bord tombait près du
+    // gaz le plus chaud (1,36 uInner) : l'anneau devenait une boule blanche du côté qui vient vers nous, et noir de l'autre.
+    // Calculée ici, et non à chaque quart de cellule, elle ne coûte presque rien (mesuré sur un Adreno : 1 % au lieu de 5).
+    float w = uOuter / uInner, t0 = min(tgas(w), tgas(mix(1.0, w, 0.04)));
+    vPal = vec3(t0, 1.0 / (1.0 - t0), 1.0 / (1.6 - 0.6 * t0));
 
     mat3 sky = rotY(radians(uSkyYaw)) * rotX(radians(uSkyPitch)) * rotZ(radians(uSkyRoll));
     vSky0 = sky[0];
