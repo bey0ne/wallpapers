@@ -1,10 +1,9 @@
-Deux fois plus léger pour la puce graphique, avec la même image.
+Un disque en anneau étroit s'affiche enfin comme il faut, et le rendu s'allège encore.
 
-- **Rendu allégé.** À qualité égale, une image se calcule environ deux fois plus vite, sans différence visible. Mesuré sur un Snapdragon 8 Elite Gen 5 : 6 ms au lieu de 12 en Haute.
-- **Auto choisit une image plus fine.** Sur ce même téléphone, il passe de Moyenne à Haute, et la puce travaille quand même 37 % de moins qu'avec la 3.4. Auto s'arrête maintenant à Haute ; Ultra se choisit toujours à la main.
-- **L'écran d'accueil passe en premier.** Le fond d'écran cède la puce aux autres apps quand elles en ont besoin : leurs images attendent beaucoup moins derrière les siennes.
-- **Cadence plus régulière.** Une image sur 24 pouvait partir en retard : corrigé.
+- **Fini la boule blanche.** Avec un disque étroit, le côté qui vient vers nous devenait une grosse boule blanche, et l'autre disparaissait. L'anneau est maintenant net quel que soit le modèle, même avec l'effet Doppler à fond.
+- **Doppler fort moins aveuglant.** Quand l'effet Doppler est poussé, le côté brillant garde ses filaments au lieu de virer au blanc uni. Ça se voit surtout sur Voie lactée et Void.
+- **Plus léger, avec la même image.** Selon la vue, la scène se calcule en 1 à 12 % de temps en moins qu'avec la 3.5. Mesuré sur un Snapdragon 8 Elite Gen 5.
 
-La version PC (Wallpaper Engine) reçoit le même rendu.
+La version PC (Wallpaper Engine) reçoit les mêmes corrections. Une image s'y calcule en 23 à 38 % de temps en moins (mesuré sur une puce Intel Iris Xe).
 
-**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.5.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.
+**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.6.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Android 8.0 ou plus récent.
