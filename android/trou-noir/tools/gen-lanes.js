@@ -7,7 +7,7 @@
 // de cellule doit pourtant rendre cette moyenne sur toute son étendue. On calcule donc le masque net une fois pour
 // toutes ; ses niveaux de flou (mipmaps) en donnent ensuite la moyenne exacte, à toute largeur.
 //
-// Lecture par le shader (scene.frag, shadeCell) : x = uv.x (répété), y = (uv.y - V0) / VH (bord prolongé).
+// Lecture par le shader (scene.frag, shadeQuarter) : x = uv.x (répété), y = (uv.y - V0) / VH (bord prolongé).
 // uv.y = 0,9 log2(r) + 0,37 reste dans [0,98 ; 4,60] pour les rayons du disque (1,6 à 26).
 // 512 texels par unité de uv, deux fois la finesse de noise.png : grossi, le masque garde ses bords nets.
 // Les lectures du bruit imitent celles du processeur graphique : bilinéaires, répétées, niveaux de flou moyennés

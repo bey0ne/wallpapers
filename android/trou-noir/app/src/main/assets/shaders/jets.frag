@@ -13,7 +13,7 @@ out vec4 fragColor;
 #include "jets.glsl"
 
 void main() {
-    // Le rayon et sa première traversée du disque : les mêmes calculs qu'au début de scene.frag.
+    // Le rayon et sa première traversée du disque : les mêmes calculs que setupRay et firstCross dans scene.frag.
     vec3 rd = vFw + vRt * vQ.x + vUp * vQ.y, d = rd / length(rd);
     float r0 = length(vCam);
     vec3 er = vCam / r0;

@@ -26,6 +26,6 @@ const int ROW0 = -3, ROW1 = 15, ROW2 = 50, ROW3 = 118, ROW4 = 253;       // plac
 const float RLF = 0.42;                   // log de s par unité de turbulence et par écart-type du bruit
 const float RCL = 1.5;                    // bruit borné (écarts-types) : s va de 0,53 à 1,88
 const vec2 RMAP = vec2(0.5, 1.4);         // s dans la carte, en octets : s = RMAP.x + RMAP.y × valeur
-// La carte va du bord interne au bord externe, avec la marge d'un demi-pixel de diskCell, en log2 du rayon.
+// La carte va du bord interne au bord externe, avec la marge d'un demi-pixel de cellEdges, en log2 du rayon.
 float mapLo() { return log2(max(uInner * 0.95, 1.0)); }
 float mapHi() { return log2(uOuter * 1.05 + 0.5); }

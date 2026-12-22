@@ -206,8 +206,8 @@ function makeTargets(w, h, ow, oh, jets) {
 }
 function draw(t) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
-  // ancien contenu perdu : la cible est entièrement recouverte, inutile de le relire
-  if (t) gl.invalidateFramebuffer(gl.FRAMEBUFFER, t.t2 ? [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1] : [gl.COLOR_ATTACHMENT0]);
+  // La cible est entièrement recouverte. Sur un téléphone, invalidateFramebuffer évite de relire son ancien contenu ;
+  // une puce de PC ne le relit pas, et l'appel lui coûte (Iris Xe : 1 à 2 ms par image) : la page s'en passe.
   gl.viewport(0, 0, t ? t.w : canvas.width, t ? t.h : canvas.height);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
