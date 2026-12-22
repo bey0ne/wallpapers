@@ -14,8 +14,21 @@ import android.os.PowerManager;
 import android.service.wallpaper.WallpaperService;
 import android.view.SurfaceHolder;
 
+import java.util.HashMap;
+
 /** Le fond d'écran animé : un GLSurfaceView qui dessine directement sur la surface du fond d'écran. */
 public class BlackHoleWallpaperService extends WallpaperService {
+    /** Moteurs en vie dans ce processus, pour ce service et pour son jumeau (BlackHoleWallpaperTwin). */
+    private static final HashMap<String, Integer> ENGINES = new HashMap<>();
+
+    /**
+     * Ce service fait-il vivre un fond d'écran ? Sinon, alors qu'Android l'a gardé comme fond d'écran, il ne l'a pas relancé.
+     * Un téléphone pliant a un fond d'écran par écran : l'un peut être arrêté et pas l'autre.
+     */
+    static boolean alive(String service) {
+        Integer n = ENGINES.get(service);
+        return n != null && n > 0;
+    }
 
     @Override
     public Engine onCreateEngine() {
@@ -49,6 +62,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
         @Override
         public void onCreate(SurfaceHolder holder) {
             super.onCreate(holder);
+            ENGINES.merge(BlackHoleWallpaperService.this.getClass().getName(), 1, Integer::sum);
             Context c = BlackHoleWallpaperService.this;
             setTouchEventsEnabled(false);
             setOffsetNotificationsEnabled(true);
@@ -145,6 +159,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
 
         @Override
         public void onDestroy() {
+            ENGINES.merge(BlackHoleWallpaperService.this.getClass().getName(), -1, Integer::sum);
             Params.prefs(BlackHoleWallpaperService.this).unregisterOnSharedPreferenceChangeListener(this);
             try {
                 unregisterReceiver(powerReceiver);

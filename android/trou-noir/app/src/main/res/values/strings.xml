@@ -15,6 +15,7 @@
     <string name="apply">Appliquer</string>
     <string name="applied">Appliqué</string>
     <string name="applied_toast">Fond d\'écran mis à jour.</string>
+    <string name="stopped_toast">Le fond d\'écran s\'est arrêté. Touchez Appliquer pour le remettre.</string>
     <string name="apply_failed">Ce téléphone n\'ouvre pas les fonds d\'écran animés depuis une app. Passez par Paramètres, Fond d\'écran, Fonds d\'écran animés, puis choisissez Trou Noir.</string>
     <string name="hide_settings">Voir en plein écran</string>
     <string name="show_settings">Afficher les réglages</string>

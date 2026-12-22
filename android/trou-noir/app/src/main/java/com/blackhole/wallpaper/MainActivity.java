@@ -30,6 +30,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.format.DateUtils;
@@ -174,6 +176,8 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
 
     private int tab, accent, insetLeft, insetTop, insetRight, insetBottom, touchSlop;
     private boolean expanded = true, keepFraming, active, landscape, resumed;
+    private String chosen;                    // le service gardé par Android comme fond d'écran (chosenService)
+    private int twinTry;                      // jumeau activé par apply : 1 en attendant le retour dans l'app, 2 ensuite (hideTwin)
     private float anim;                       // 0 : réglages ouverts (aperçu réduit), 1 : plein écran
     private ValueAnimator animator;
     private Params.Preset base;               // le modèle dont partent les réglages en cours
@@ -350,8 +354,12 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         gl.onResume();
         pacer.start();
         updateSensors();
+        chosen = chosenService();
+        if (twinTry == 1) twinTry = 2;
+        hideTwin();
         active = isActive();
         updateApplyButton();
+        if (chosen != null && !active) toast(R.string.stopped_toast);
         handler.removeCallbacks(ticker);
         handler.post(ticker);
         if (updAwaitPermission) {                // retour du réglage « installer des applis » : on continue
@@ -1725,13 +1733,42 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
 
     // ---------------------------------------------------------------------------------------- fond d'écran
 
-    private boolean isActive() {
+    /** Le service de Trou Noir qu'Android a gardé comme fond d'écran, ou null si c'est une autre app. */
+    private String chosenService() {
         try {
             WallpaperInfo info = WallpaperManager.getInstance(this).getWallpaperInfo();
-            return info != null && getPackageName().equals(info.getPackageName());
+            return info != null && getPackageName().equals(info.getPackageName()) ? info.getServiceName() : null;
         } catch (RuntimeException e) {
-            return false;
+            return null;
         }
+    }
+
+    /**
+     * Trou Noir est-il le fond d'écran, et en marche ? Après une mise à jour, Android peut arrêter l'app juste après avoir
+     * relancé le fond d'écran : il le croit toujours en place, l'écran reste noir, et seul un redémarrage le ramènerait. Au
+     * lancement de l'app, on laisse au fond d'écran le temps de démarrer.
+     */
+    private boolean isActive() {
+        return chosen != null && (BlackHoleWallpaperService.alive(chosen)
+                || SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime() < 5000);
+    }
+
+    private static final String TWIN = BlackHoleWallpaperTwin.class.getName();
+
+    private void enableTwin(boolean on) {
+        getPackageManager().setComponentEnabledSetting(new ComponentName(this, BlackHoleWallpaperTwin.class),
+                on ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                PackageManager.DONT_KILL_APP);
+    }
+
+    /**
+     * Activé, puis pas choisi : le jumeau se recache, une fois son aperçu refermé. Choisi, il reste activé pour de bon :
+     * l'autre écran d'un téléphone pliant peut s'en servir aussi.
+     */
+    private void hideTwin() {
+        if (twinTry != 2 || BlackHoleWallpaperService.alive(TWIN)) return;
+        twinTry = 0;
+        if (!TWIN.equals(chosen)) enableTwin(false);
     }
 
     private void apply() {
@@ -1742,8 +1779,16 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
             Toast.makeText(this, R.string.applied_toast, Toast.LENGTH_SHORT).show();
             return;
         }
+        // Arrêté (voir isActive), il faut poser l'autre service : Android ignore celui qu'il croit déjà en place.
+        boolean twin = BlackHoleWallpaperService.class.getName().equals(chosen);
+        if (twin && getPackageManager().getComponentEnabledSetting(new ComponentName(this, BlackHoleWallpaperTwin.class))
+                != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            enableTwin(true);
+            twinTry = 1;
+        }
         Intent direct = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, new ComponentName(this, BlackHoleWallpaperService.class));
+                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                        new ComponentName(this, twin ? BlackHoleWallpaperTwin.class : BlackHoleWallpaperService.class));
         try {
             startActivity(direct);
         } catch (ActivityNotFoundException | SecurityException e) {
@@ -1757,6 +1802,12 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
 
     /** Une fois par seconde : message d'erreur du rendu, et mesures affichées dans les options. */
     private void tick() {
+        hideTwin();
+        if (active != isActive()) {                // le fond d'écran s'est arrêté, ou vient de démarrer
+            active = !active;
+            updateApplyButton();
+            if (!active) toast(R.string.stopped_toast);
+        }
         String err = renderer.error;
         if (err != null) {
             setText(errorView, getString(R.string.err_gl, err));
