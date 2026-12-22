@@ -261,6 +261,7 @@ public class MainActivity extends Activity implements PhoneSensors.Listener {
         gl.setEGLConfigChooser(8, 8, 8, 0, 0, 0);
         gl.setPreserveEGLContextOnPause(false);          // en arrière-plan, l'app rend sa mémoire graphique
         gl.setRenderer(renderer);
+        renderer.afterSwap = gl::queueEvent;
         gl.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
         gl.setOnTouchListener((v, e) -> onPreviewTouch(e));
         gl.setContentDescription(getString(R.string.preview));

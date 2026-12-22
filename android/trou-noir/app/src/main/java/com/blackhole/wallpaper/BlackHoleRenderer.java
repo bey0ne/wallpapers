@@ -19,22 +19,27 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.HashMap;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /**
- * Dessine le trou noir : scène HDR à résolution réduite, halo (chaîne de réductions puis de remontées),
- * puis image finale étalonnée. Le même enchaînement que tools/harness/index.html, avec les mêmes shaders.
+ * Dessine le trou noir : carte du relief du disque, scène HDR à résolution réduite, halo (chaîne de réductions puis de
+ * remontées), puis image finale étalonnée, ciel compris. Le même enchaînement que tools/harness/index.html, avec les mêmes shaders.
  */
 final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "TrouNoir";
     private static final double LOOP_SECONDS = 3600.0;
     /** Par niveau de qualité : échelle de rendu, pas d'intégration, octaves de bruit, cellules par traversée du disque. */
     private static final float[][] QUALITY = {{0.50f, 8, 3, 1}, {0.62f, 10, 3, 3}, {0.75f, 12, 4, 3}, {1.00f, 14, 5, 3}};
-    /** Qualité automatique : plafonnée sous la pleine définition, pour ménager batterie et température. */
-    private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f, 0.87f};
+    /**
+     * Qualité automatique : de moins que l'Éco à la Haute, pas au-delà, pour ménager batterie et température. Un niveau de
+     * plus (0,87, cinq octaves) tient sur un Adreno 840 depuis que la scène est deux fois plus légère, mais il y dépensait
+     * en finesse l'essentiel de ce qu'elle a gagné.
+     */
+    private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f};
     /** Qualité automatique : part de la puissance maximale de la puce graphique laissée au fond d'écran. */
     private static final float GPU_SHARE = 0.30f;
 
@@ -45,7 +50,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     }
 
     private static final class Target {
-        int tex, tex2, tex3, fbo, w, h;      // scène : tex2, tex3 = sorties pour le ciel de la passe finale
+        int tex, tex2, fbo, w, h;      // tex2 : seconde sortie de la scène, la lentille (ciel de glow.frag et composite.frag)
     }
 
     /** Reçoit une vignette (appelé depuis le fil de rendu). */
@@ -80,14 +85,20 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     volatile int statW, statH;
     volatile float statMs;
     volatile boolean statFloat;
+    /** Lance une tâche sur le fil OpenGL juste après l'envoi de l'image en cours : GLSurfaceView.queueEvent. */
+    volatile java.util.concurrent.Executor afterSwap;
     private volatile Capture pendingCapture;
 
-    private Program sceneJets, sceneNoJets, down, up, comp;     // scène avec et sans le code des jets (sceneFor)
+    private final Program[][] scenes = new Program[2][3];       // sans et avec les jets, pour 3 à 5 octaves (sceneFor)
+    private Program relief, jets, glow, down, up, comp;
     private String commonSrc;
-    private int vao, texNoise, texLanes, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens, tSkyLow;
+    private int vao, texNoise, texLanes, texSky, tSrc, tLow, tHigh, tScene, tBloom, tLens;
+    private final RingRows rows = new RingRows();
+    private int rowsBuf;                        // table des rangées d'anneaux (uRow de disk.glsl)
     private float skyW = 1f;
     private boolean floatTargets, ready;
-    private Target sceneT;
+    private Target sceneT, glowT;               // scène ; lumière qui nourrit le halo (la scène et son ciel)
+    private Target reliefT, jetsT;              // carte du relief du disque ; lumière des jets, quand ils sont allumés
     private int bloomW, bloomH;
     private Target[] downT = new Target[0], upT = new Target[0];
     private int outW = 1, outH = 1;
@@ -111,7 +122,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private final float[] cAz = new float[1], cFrame = new float[1], cSkyW = new float[1], cSteps = new float[1];
     private final float[] cExposure = new float[1];
     private float fade;
-    private final float[] cOct = new float[1], cSheets = new float[1], cSpread = new float[1], cNorm = new float[1], cKaris = new float[1];
+    private final float[] cSheets = new float[1], cSpread = new float[1], cNorm = new float[1], cKaris = new float[1];
 
     BlackHoleRenderer(Context c) {
         ctx = c.getApplicationContext();
@@ -123,7 +134,6 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         computed.put("uFrame", cFrame);
         computed.put("uSkyW", cSkyW);
         computed.put("uSteps", cSteps);
-        computed.put("uOctaves", cOct);
         computed.put("uSheets", cSheets);
         computed.put("uSpread", cSpread);
         computed.put("uBloomNorm", cNorm);
@@ -149,7 +159,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         // Nouveau contexte : tous les anciens objets GL ont disparu avec le précédent.
         ready = false;
         fade = 0f;
-        sceneT = null;
+        sceneT = glowT = reliefT = jetsT = null;
         downT = new Target[0];
         upT = new Target[0];
         try {
@@ -158,7 +168,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             if (floatTargets) {
                 try {
                     Target probe = target(4, 4);
-                    addSkyOutput(probe);                // deux sorties flottantes : sinon, repli complet
+                    addLensOutput(probe);               // deux sorties flottantes : sinon, repli complet
                     free(probe);
                 } catch (RuntimeException e) {
                     floatTargets = false;
@@ -166,14 +176,19 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             }
             String common = Params.readAsset(ctx, "shaders/common.glsl");
             commonSrc = common;
-            sceneJets = sceneNoJets = null;
-            sceneFor(params);                           // celle des réglages du moment ; l'autre à la demande
+            for (Program[] s : scenes) Arrays.fill(s, null);      // compilés à la demande, et jets avec eux (sceneFor)
+            jets = null;
+            relief = program(common, "fullscreen.vert", "relief.frag", "");
+            glow = floatTargets ? program(common, "scene.vert", "glow.frag", "") : null;      // caméra de la scène : ciel
             down = program(common, "fullscreen.vert", "bloom_down.frag", "");
             up = program(common, "fullscreen.vert", "bloom_up.frag", "");
-            comp = program(common, "scene.vert", "composite.frag", "");      // caméra de la scène : étoiles
+            comp = program(common, "scene.vert", "composite.frag", "");      // caméra de la scène : ciel
             int[] id = new int[1];
             GLES30.glGenVertexArrays(1, id, 0);
             vao = id[0];
+            GLES30.glGenBuffers(1, id, 0);
+            rowsBuf = id[0];
+            reliefT = reliefTarget();
             texNoise = loadNoise();
             texLanes = loadLanes();
             texSky = loadSky();
@@ -199,12 +214,17 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         outH = Math.max(1, height);
     }
 
+    private static final String[] INCLUDES = {"disk.glsl", "sky.glsl", "jets.glsl"};
+
     private int compile(int type, String name, String common, String defs) throws IOException {
         String head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
                 + (floatTargets ? "#define HDR_FLOAT\n#define DEFERRED_SKY\n" : "") + defs;
         int s = GLES30.glCreateShader(type);
         String src = Params.readAsset(ctx, "shaders/" + name);
-        if (src.contains("#include \"sky.glsl\"")) src = src.replace("#include \"sky.glsl\"", Params.readAsset(ctx, "shaders/sky.glsl"));
+        for (String inc : INCLUDES) {
+            String line = "#include \"" + inc + "\"";
+            if (src.contains(line)) src = src.replace(line, Params.readAsset(ctx, "shaders/" + inc));
+        }
         GLES30.glShaderSource(s, head + common + "\n#line 1\n" + src);
         GLES30.glCompileShader(s);
         int[] ok = new int[1];
@@ -239,33 +259,30 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             p.types[i] = type[0];
             p.locs[i] = GLES30.glGetUniformLocation(p.id, p.names[i]);
         }
+        int block = GLES30.glGetUniformBlockIndex(p.id, "Rows");
+        if (block != GLES30.GL_INVALID_INDEX) GLES30.glUniformBlockBinding(p.id, block, 0);
         return p;
     }
 
     /**
-     * Programme de la scène pour ces valeurs. Jets éteints, il est compilé sans leur code : présent mais sauté, ce
-     * code ralentit toute la scène (mesuré sur un Adreno 840 en Moyenne : 3,84 ms au lieu de 3,25 ms, à image
-     * identique). Chaque version est compilée à la première image qui la demande, puis gardée.
+     * Programme de la scène pour ces valeurs et ce nombre d'octaves d'anneaux (3 à 5), et celui des jets s'ils sont
+     * allumés. La taille du programme compte autant que ce qu'il exécute : au-delà d'environ 23 600 octets, un Adreno 840
+     * ralentit toute la scène d'un quart à un tiers, même si le code en trop est sauté (mesuré). Les octaves non lues n'y
+     * sont donc pas, et les jets comme le ciel ont leur passe. Chaque version est compilée à la première image qui la
+     * demande, puis gardée.
      */
-    private Program sceneFor(HashMap<String, float[]> pr) {
-        try {
-            if (value(pr, "uJets", 0f) > 0f) {
-                if (sceneJets == null) sceneJets = program(commonSrc, "scene.vert", "scene.frag", "");
-                return sceneJets;
+    private Program sceneFor(HashMap<String, float[]> pr, int octaves) {
+        int on = value(pr, "uJets", 0f) > 0f ? 1 : 0;
+        if (scenes[on][octaves - 3] == null) {
+            try {
+                if (on > 0 && floatTargets && jets == null) jets = program(commonSrc, "scene.vert", "jets.frag", "");
+                scenes[on][octaves - 3] = program(commonSrc, "scene.vert", "scene.frag",
+                        "#define OCT " + octaves + "\n" + (on > 0 ? "" : "#define NO_JETS\n"));
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
             }
-            if (sceneNoJets == null) {
-                try {
-                    sceneNoJets = program(commonSrc, "scene.vert", "scene.frag", "#define NO_JETS\n");
-                } catch (RuntimeException e) {
-                    Log.e(TAG, "scène sans jets impossible : la scène complète la remplace", e);
-                    if (sceneJets == null) sceneJets = program(commonSrc, "scene.vert", "scene.frag", "");
-                    sceneNoJets = sceneJets;
-                }
-            }
-            return sceneNoJets;
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
         }
+        return scenes[on][octaves - 3];
     }
 
     private static int newTexture(int wrapS, int wrapT, int minFilter) {
@@ -401,6 +418,12 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGB10_A2, w, h, 0, GLES30.GL_RGBA,
                     GLES30.GL_UNSIGNED_INT_2_10_10_10_REV, null);
         }
+        attach(t);
+        return t;
+    }
+
+    /** Fait de cette texture une cible de rendu. */
+    private static void attach(Target t) {
         int[] id = new int[1];
         GLES30.glGenFramebuffers(1, id, 0);
         t.fbo = id[0];
@@ -410,24 +433,17 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
             free(t);
-            throw new IllegalStateException("cible de rendu refusée (" + w + "x" + h + ", " + Integer.toHexString(status) + ")");
+            throw new IllegalStateException("cible de rendu refusée (" + t.w + "x" + t.h + ", " + Integer.toHexString(status) + ")");
         }
-        return t;
     }
 
-    /**
-     * Sorties de la scène pour le ciel de la passe finale : la déviation des rayons par la lentille (tex2), et le
-     * ciel tel que la scène le voit (tex3), que la passe finale retire avant de dessiner le sien, plus fin.
-     */
-    private static void addSkyOutput(Target t) {
+    /** Seconde sortie de la scène : la déviation des rayons par la lentille, pour le ciel de glow.frag et composite.frag. */
+    private static void addLensOutput(Target t) {
         t.tex2 = newTexture(GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_NEAREST);
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, t.w, t.h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
-        t.tex3 = newTexture(GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR);
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, t.w, t.h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_TEXTURE_2D, t.tex2, 0);
-        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT2, GLES30.GL_TEXTURE_2D, t.tex3, 0);
-        GLES30.glDrawBuffers(3, new int[]{GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_COLOR_ATTACHMENT2}, 0);
+        GLES30.glDrawBuffers(2, INV_SCENE, 0);
         int status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
@@ -436,24 +452,42 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    /** Carte du relief du disque (relief.frag) : azimut en x, qui se répète, rayon en y ; quatre octets par texel. */
+    private static Target reliefTarget() {
+        Target t = new Target();
+        t.w = 1024;
+        t.h = 256;
+        t.tex = newTexture(GLES30.GL_REPEAT, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, t.w, t.h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+        attach(t);
+        return t;
+    }
+
     private static void free(Target t) {
         GLES30.glDeleteTextures(1, new int[]{t.tex}, 0);
-        if (t.tex2 != 0) GLES30.glDeleteTextures(2, new int[]{t.tex2, t.tex3}, 0);
+        if (t.tex2 != 0) GLES30.glDeleteTextures(1, new int[]{t.tex2}, 0);
         GLES30.glDeleteFramebuffers(1, new int[]{t.fbo}, 0);
     }
 
     /**
-     * Cibles de rendu : la scène (w × h) et les niveaux du halo. Le halo se mesure à l'écran : ses niveaux partent de
+     * Cibles de rendu : la scène et la lumière des jets (w × h), et les niveaux du halo. Le halo se mesure à l'écran : ses niveaux partent de
      * la zone dessinée (bw × bh), moitié, quart…, quelle que soit la finesse de la scène. Partis de la scène, ils
      * élargissaient le halo à mesure que la qualité baisse (deux fois en Éco), et l'image s'éclaircissait.
      */
-    private void ensureTargets(int w, int h, int bw, int bh) {
-        if (sceneT != null && sceneT.w == w && sceneT.h == h && bloomW == bw && bloomH == bh) return;
+    private void ensureTargets(int w, int h, int bw, int bh, boolean withJets) {
+        if (sceneT != null && sceneT.w == w && sceneT.h == h && bloomW == bw && bloomH == bh && (jetsT != null) == withJets) return;
         if (sceneT != null) free(sceneT);
+        if (glowT != null) free(glowT);
+        if (jetsT != null) free(jetsT);
+        glowT = jetsT = null;
         for (Target t : downT) free(t);
         for (Target t : upT) free(t);
         sceneT = target(w, h);
-        if (floatTargets) addSkyOutput(sceneT);
+        if (floatTargets) {
+            addLensOutput(sceneT);
+            glowT = target(w, h);
+            if (withJets) jetsT = target(w, h);
+        }
         bloomW = bw;
         bloomH = bh;
         Target[] d = new Target[7];
@@ -483,7 +517,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             case "uScene": return tScene;
             case "uBloom": return tBloom;
             case "uLens": return tLens;
-            case "uSkyLow": return tSkyLow;
+            case "uRelief": return reliefT.tex;
+            case "uJetLight": return jetsT.tex;
             default: return 0;
         }
     }
@@ -494,6 +529,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < p.names.length; i++) {
             int loc = p.locs[i];
             int type = p.types[i];
+            if (loc < 0) continue;                      // membre d'un bloc : la table des rangées
             if (type == GLES30.GL_SAMPLER_2D) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit);
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, samplerTex(p.names[i]));
@@ -515,7 +551,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     }
 
     private static final int[] INV_ONE = {GLES30.GL_COLOR_ATTACHMENT0};
-    private static final int[] INV_SCENE = {GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_COLOR_ATTACHMENT2};
+    private static final int[] INV_SCENE = {GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1};
     private static final int[] INV_SCREEN = {GLES30.GL_COLOR};
 
     /**
@@ -523,16 +559,39 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
      * (Adreno, Mali) peut le relire en mémoire avant de dessiner par-dessus, pour rien.
      */
     private void draw(Target t) {
+        begin(t);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+    }
+
+    private void begin(Target t) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo);
         int[] old = t.tex2 != 0 ? INV_SCENE : INV_ONE;
         GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, old.length, old, 0);
         GLES30.glViewport(0, 0, t.w, t.h);
+    }
+
+    /**
+     * La scène, de loin la passe la plus longue, en deux moitiés envoyées l'une après l'autre : la puce peut servir l'écran
+     * d'accueil entre les deux. Mesuré sur un Adreno 840, en Haute, avec une petite image d'interface toutes les 8,3 ms :
+     * 36 % arrivaient en retard, 22 % avec le contexte de basse priorité seul (BackgroundContext), moins de 2 % avec les
+     * deux moitiés en plus. Elles coûtent 2 à 5 % de travail ; l'image est la même.
+     */
+    private void drawInHalves(Target t) {
+        begin(t);
+        int half = Math.max(1, t.h / 64 * 32);          // un multiple de 32 : aucune tuile de la puce à cheval
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST);
+        GLES30.glScissor(0, 0, t.w, half);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glFlush();
+        GLES30.glScissor(0, half, t.w, t.h - half);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glFlush();
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST);
     }
 
     /** Toute la chaîne : scène HDR en sw × sh, halo, puis image finale dans la zone donnée de l'écran. */
     private void pipeline(HashMap<String, float[]> pr, float[] lvl, int sw, int sh, int vx, int vy, int vw, int vh) {
-        ensureTargets(sw, sh, vw, vh);
+        ensureTargets(sw, sh, vw, vh, floatTargets && value(pr, "uJets", 0f) > 0f);
         cRes[0] = sw;
         cRes[1] = sh;
         cOutRes[0] = vw;
@@ -540,7 +599,6 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         cAz[0] = (float) ((value(pr, "uAzimuth", 0f) + drift) % 360.0);
         cExposure[0] = value(pr, "uExposure", 1f) * fade * fade * (3f - 2f * fade);     // apparition en fondu
         cSteps[0] = lvl[1];
-        cOct[0] = lvl[2];
         cSheets[0] = lvl[3];
         float spread = 0.5f + 0.65f * value(pr, "uGlowSize", 0.45f);
         float norm = 0f;
@@ -549,9 +607,26 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         cNorm[0] = 1f / Math.max(norm, 1e-3f);
 
         GLES30.glBindVertexArray(vao);
-        use(sceneFor(pr), pr);
-        draw(sceneT);
+        int octaves = (int) lvl[2];
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, rowsBuf);
+        GLES30.glBufferData(GLES30.GL_UNIFORM_BUFFER, RingRows.SIZE * 16, rows.table(tick, value(pr, "uSpeed", 1f), octaves), GLES30.GL_STREAM_DRAW);
+        use(relief, pr);
+        draw(reliefT);
+        Program scene = sceneFor(pr, octaves);
+        if (jetsT != null) {
+            use(jets, pr);
+            draw(jetsT);
+        }
+        use(scene, pr);
+        drawInHalves(sceneT);
+        tScene = sceneT.tex;
+        tLens = sceneT.tex2;
         Target prev = sceneT;
+        if (glowT != null) {
+            use(glow, pr);
+            draw(glowT);
+            prev = glowT;
+        }
         for (int i = 0; i < downT.length; i++) {
             // premier niveau : la scène lue au pas d'un pixel de la zone dessinée, comme si elle en avait la taille
             cTexel[0] = i == 0 ? 0.5f / downT[0].w : 1f / prev.w;
@@ -572,9 +647,6 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             draw(upT[i]);
             low = upT[i];
         }
-        tScene = sceneT.tex;
-        tLens = sceneT.tex2;
-        tSkyLow = sceneT.tex3;
         tBloom = low.tex;
         use(comp, pr);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -675,7 +747,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             float scale;
             float[] lvl;
             if (q <= 0) {
-                watchHeat();
+                if (heatAt == 0) watchHeat();           // ensuite, après l'envoi d'une image (voir frameDone)
                 int lvlNow = Math.max(0, Math.min(capLevel - heatStep, lateCap));
                 if (lvlNow != autoLevel) {
                     Log.i(TAG, "qualité auto : niveau " + autoLevel + " → " + lvlNow + " (mesuré " + capLevel + ", chaleur -"
@@ -693,11 +765,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             float frac = Math.max(0.1f, Math.min(1f, resFrac));
             int sw = Math.max(16, Math.round(outW * frac * scale)), sh = Math.max(16, Math.round(outH * frac * scale));
 
-            long t0 = 0;
-            if (measure) {
-                GLES30.glFinish();
-                t0 = System.nanoTime();
-            }
+            long t0 = System.nanoTime();
             if (!full) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
                 GLES30.glViewport(0, 0, outW, outH);
@@ -705,10 +773,12 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
             }
             pipeline(pr, lvl, sw, sh, vx, vy, vw, vh);
-            if (measure) {
-                GLES30.glFinish();
-                statMs = (System.nanoTime() - t0) * 1e-6f;
-                if (q <= 0) adapt(statMs);
+            java.util.concurrent.Executor after = afterSwap;
+            if (measure && after != null) {
+                // Attendre ici la fin du dessin retarderait l'envoi de l'image : mesuré, une saccade de 25 ms toutes les
+                // 24 images. L'image part donc à l'heure, et ce fil attend sa fin ensuite, quand il n'a plus rien à faire.
+                long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                after.execute(() -> frameDone(fence, t0, q <= 0));
             }
             statW = sw;
             statH = sh;
@@ -720,10 +790,23 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         } catch (RuntimeException e) {
             error = String.valueOf(e.getMessage());
             ready = false;
-            sceneT = null;
+            sceneT = glowT = jetsT = null;
             downT = new Target[0];
             upT = new Target[0];
             Log.e(TAG, "rendu impossible", e);
+        }
+    }
+
+    /** Durée de l'image chronométrée : de sa préparation à la fin de son dessin. */
+    private void frameDone(long fence, long t0, boolean auto) {
+        int r = GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 250_000_000L);
+        float ms = (System.nanoTime() - t0) * 1e-6f;
+        GLES30.glDeleteSync(fence);
+        if (r != GLES30.GL_ALREADY_SIGNALED && r != GLES30.GL_CONDITION_SATISFIED && r != GLES30.GL_TIMEOUT_EXPIRED) return;   // contexte perdu
+        statMs = ms;
+        if (auto) {
+            adapt(ms);
+            watchHeat();                                // interroger Android prend parfois 17 ms : autant que ce soit ici
         }
     }
 
@@ -739,31 +822,37 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
      * monte à 1,2 GHz. Chronométrer à la fréquence du moment juge donc la puce sur son repos, et d'autant plus
      * sévèrement qu'elle est puissante. On la mesure plutôt chargée : une courte rafale d'images, d'abord jusqu'à
      * ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau du plus grossier au plus fin,
-     * en trois images dont on garde la plus rapide. Le plus fin dont l'image tient dans GPU_SHARE de l'intervalle
+     * en cinq images dont on garde la plus rapide (les autres apps passent devant le fond d'écran, voir
+     * BackgroundContext, et allongent certaines images). Le plus fin dont l'image tient dans GPU_SHARE de l'intervalle
      * entre deux images est retenu : la puce garde alors l'essentiel de sa puissance libre et retombe à une
      * fréquence modérée. Mesure faite à chaque installation, pour cette taille d'écran et cette cadence, puis gardée
      * (refaite si le téléphone était chaud, voir onDrawFrame). heat : état thermique d'Android, pour le journal.
      */
     private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh, int heat) {
+        // Les programmes de tous les niveaux, avant la mesure : compilé en plein milieu (0,1 s), celui d'un niveau laissait
+        // la puce au repos, sa fréquence retombait, et ce niveau paraissait trois fois trop lent.
+        for (float s : AUTO_SCALE) sceneFor(pr, (int) QUALITY[qualityIndex(s)][2]);
         long start = System.nanoTime();
         float period = 1000f / (fps <= 0 ? 60 : fps), target = GPU_SHARE * period;
         int top = AUTO_SCALE.length - 1, chosen = 0;
         StringBuilder log = new StringBuilder(" montée");
-        // La puce monte en fréquence par paliers : des images au niveau moyen jusqu'à ce que leur durée cesse de
-        // baisser (quatre de suite sans gagner 3 %, après 0,4 s au moins), 1,5 s au plus.
+        // La puce monte en fréquence par paliers de 40 ms environ (relevé sur un Adreno 840) : des images au niveau moyen
+        // jusqu'à ce que leur durée ne baisse plus depuis trois paliers, 1,5 s au plus. Compté en temps, et non en images :
+        // courtes, quatre images tiennent dans un seul palier, et la mesure s'arrêtait à 1 000 MHz sur 1 300.
         float best = Float.MAX_VALUE;
-        for (int n = 0, stall = 0; n < 80; n++) {
+        for (long now = start, gain = start; now - gain < 120_000_000L && now - start < 1_500_000_000L; ) {
             float t = timedFrame(pr, 2, full, vx, vy, vw, vh);
             log.append(' ').append(Math.round(t * 10f) / 10f);
-            stall = t < best * 0.97f ? 0 : stall + 1;
-            best = Math.min(best, t);
-            long el = System.nanoTime() - start;
-            if ((stall >= 4 && el > 400_000_000L) || el > 1_500_000_000L) break;
+            now = System.nanoTime();
+            if (t < best * 0.97f) {
+                best = t;
+                gain = now;
+            }
         }
         log.append(" ms ;");
         for (int level = 0; level <= top; level++) {
             float b = Float.MAX_VALUE;
-            for (int i = 0; i < 3; i++) b = Math.min(b, timedFrame(pr, level, full, vx, vy, vw, vh));
+            for (int i = 0; i < 5; i++) b = Math.min(b, timedFrame(pr, level, full, vx, vy, vw, vh));
             log.append(' ').append(level).append(" : ").append(Math.round(b * 10f) / 10f).append(" ms,");
             if (b > target) break;
             chosen = level;

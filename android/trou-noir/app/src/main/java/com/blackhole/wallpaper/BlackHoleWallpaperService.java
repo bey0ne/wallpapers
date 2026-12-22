@@ -60,9 +60,11 @@ public class BlackHoleWallpaperService extends WallpaperService {
             renderer.forceFullSky = debuggable && Params.prefs(c).getBoolean("debugFullSky", false);
             view = new WallpaperGLView(c);
             view.setEGLContextClientVersion(3);
+            view.setEGLContextFactory(new BackgroundContext());
             view.setEGLConfigChooser(8, 8, 8, 0, 0, 0);
             view.setPreserveEGLContextOnPause(true);
             view.setRenderer(renderer);
+            renderer.afterSwap = view::queueEvent;
             view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
             pacer = new FramePacer(view);
             sensors = new PhoneSensors(c, this);

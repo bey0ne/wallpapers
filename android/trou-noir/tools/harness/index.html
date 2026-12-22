@@ -17,7 +17,7 @@ const QUALITY = [
 const canvas = document.getElementById('c');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 const BH = window.BH = { log: [], presets: null };
-let src = {}, tex = {}, progs = {}, floatOK = false, targets = null;
+let src = {}, tex = {}, progs = {}, floatOK = false, targets = null, reliefT = null, rowsBuf = null;
 
 async function text(path) {
   const r = await fetch(ASSETS + path + '?v=' + Date.now());
@@ -27,24 +27,58 @@ async function text(path) {
 function image(path) {
   return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = ASSETS + path + '?v=' + Date.now(); });
 }
-function shader(type, name, code, hdr) {
-  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (hdr ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '');
+function shader(type, name, code, hdr, defs) {
+  const head = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + (hdr ? '#define HDR_FLOAT\n#define DEFERRED_SKY\n' : '') + (defs || '');
   const s = gl.createShader(type);
-  gl.shaderSource(s, head + src['shaders/common.glsl'] + '\n#line 1\n' + code.replace('#include "sky.glsl"', src['shaders/sky.glsl']));
+  gl.shaderSource(s, head + src['shaders/common.glsl'] + '\n#line 1\n' + code.replace(/#include "([^"]+)"/g, (_, f) => src['shaders/' + f]));
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + ' : ' + gl.getShaderInfoLog(s));
   return s;
 }
-function program(vs, fs, hdr) {
+function program(vs, fs, hdr, defs) {
   const p = gl.createProgram();
-  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs, src['shaders/' + vs], hdr));
-  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs, src['shaders/' + fs], hdr));
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs, src['shaders/' + vs], hdr, defs));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs, src['shaders/' + fs], hdr, defs));
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(vs + '+' + fs + ' : ' + gl.getProgramInfoLog(p));
   const uni = [];
   const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); uni.push({ name: a.name, type: a.type, loc: gl.getUniformLocation(p, a.name) }); }
+  for (let i = 0; i < n; i++) {
+    const a = gl.getActiveUniform(p, i), loc = gl.getUniformLocation(p, a.name);
+    if (loc) uni.push({ name: a.name, type: a.type, loc });         // pas d'emplacement : membre du bloc Rows
+  }
+  const block = gl.getUniformBlockIndex(p, 'Rows');
+  if (block !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, block, 0);
   return { p, uni };
+}
+// Programme de la scène, sans le code des jets éteints ni celui des octaves non lues (voir sceneFor dans BlackHoleRenderer.java)
+function sceneFor(pg, hdr, jets, octaves) {
+  const key = 'scene' + (jets > 0 ? 'J' : '') + octaves;
+  return pg[key] || (pg[key] = program('scene.vert', 'scene.frag', hdr, '#define OCT ' + octaves + '\n' + (jets > 0 ? '' : '#define NO_JETS\n')));
+}
+// Où lire le bruit pour chaque rangée d'anneaux du disque à cet instant : la table uRow de disk.glsl (même calcul que
+// RingRows.java). Par octave : rangées par doublement du rayon, répétitions du bruit, première rangée, nombre de rangées.
+const RING_ROWS = 630, RING_OCT = [[5, 2, 3, 21], [10, 3, 6, 42], [20, 5, 13, 82], [40, 8, 27, 162], [80, 12, 54, 323]];
+function hash3(x, y, z) {                    // pcg3d de common.glsl
+  const mix = () => { x = (x + Math.imul(y, z)) | 0; y = (y + Math.imul(z, x)) | 0; z = (z + Math.imul(x, y)) | 0; };
+  [x, y, z] = [x, y, z].map(v => (Math.imul(v, 1664525) + 1013904223) | 0);
+  mix(); x ^= x >>> 16; y ^= y >>> 16; z ^= z >>> 16; mix();
+  return [x, y, z].map(v => (v >>> 8) / 16777216);
+}
+function rangees(tick, speed) {
+  const out = new Float32Array(RING_ROWS * 4);
+  let o = 0;
+  RING_OCT.forEach(([rows, reps, first, count], j) => {
+    let prev = null;
+    for (let i = first; i <= first + count; i++) {
+      const h = hash3(i + 8192, j * 131, 81), turns = Math.floor(Math.abs(speed) * 1336 * Math.pow(2, -1.5 * (i + 0.5) / rows) + 0.5);
+      const phase = (Math.imul(turns * reps, tick) >>> 0) / 4294967296, d = (speed < 0 ? -phase : phase) + h[0];
+      const row = [d - Math.floor(d), (Math.floor(h[1] * 256) + 0.5) / 256];
+      if (prev) { out.set(prev, o); out.set(row, o + 2); o += 4; }
+      prev = row;
+    }
+  });
+  return out;
 }
 function use(pr, values, samplers) {
   gl.useProgram(pr.p);
@@ -80,12 +114,24 @@ function target(w, h, hdr) {
 }
 function freeTargets() {
   if (!targets) return;
-  for (const t of [targets.scene, ...targets.down, ...targets.up]) { for (const x of [t.t, t.t2, t.t3]) if (x) gl.deleteTexture(x); gl.deleteFramebuffer(t.f); }
+  for (const t of [targets.scene, targets.glow, targets.jets, ...targets.down, ...targets.up]) if (t) { for (const x of [t.t, t.t2]) if (x) gl.deleteTexture(x); gl.deleteFramebuffer(t.f); }
   targets = null;
 }
+// Carte du relief du disque (relief.frag) : azimut en x, qui se répète, rayon en y ; quatre octets par texel.
+function reliefTarget() {
+  const t = gl.createTexture(), w = 1024, h = 256;
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('carte du relief refusée');
+  return { t, f, w, h };
+}
 // Le halo se mesure à l'écran : ses niveaux partent de la zone dessinée (ow × oh), pas de la scène (w × h).
-function makeTargets(w, h, hdr, ow, oh) {
-  const key = w + 'x' + h + ':' + hdr + ':' + ow + 'x' + oh;
+function makeTargets(w, h, hdr, ow, oh, jets) {
+  const key = w + 'x' + h + ':' + hdr + ':' + ow + 'x' + oh + ':' + jets;
   if (targets && targets.key === key) return;
   freeTargets();
   const down = [], up = [];
@@ -97,19 +143,17 @@ function makeTargets(w, h, hdr, ow, oh) {
   }
   for (let i = 0; i < down.length - 1; i++) up.push(target(down[i].w, down[i].h, hdr));
   const scene = target(w, h, hdr);
-  if (hdr) {                          // sorties pour le ciel de la passe finale : déviation des rayons, ciel de la scène
-    for (const [name, att, filt] of [['t2', gl.COLOR_ATTACHMENT1, gl.NEAREST], ['t3', gl.COLOR_ATTACHMENT2, gl.LINEAR]]) {
-      const x = scene[name] = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, x);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
-      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filt], [gl.TEXTURE_MAG_FILTER, filt], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, att, gl.TEXTURE_2D, x, 0);
-    }
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+  if (hdr) {                          // seconde sortie : la lentille, pour le ciel de glow.frag et composite.frag
+    const x = scene.t2 = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, x);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, x, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('seconde sortie refusée');
   }
-  targets = { key, scene, down, up };
+  targets = { key, scene, glow: hdr ? target(w, h, hdr) : null, jets: jets ? target(w, h, hdr) : null, down, up };
 }
 function draw(t) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null);
@@ -119,14 +163,16 @@ function draw(t) {
 
 BH.init = async function () {
   BH.missing = {};
-  const files = ['shaders/common.glsl', 'shaders/sky.glsl', 'shaders/fullscreen.vert', 'shaders/scene.vert', 'shaders/scene.frag',
-    'shaders/bloom_down.frag', 'shaders/bloom_up.frag', 'shaders/composite.frag'];
+  const files = ['shaders/common.glsl', 'shaders/sky.glsl', 'shaders/disk.glsl', 'shaders/jets.glsl', 'shaders/fullscreen.vert', 'shaders/scene.vert',
+    'shaders/relief.frag', 'shaders/jets.frag', 'shaders/scene.frag', 'shaders/glow.frag', 'shaders/bloom_down.frag', 'shaders/bloom_up.frag', 'shaders/composite.frag'];
   for (const f of files) src[f] = await text(f);
   BH.presets = JSON.parse(await text('presets.json'));
   floatOK = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   BH.gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?';
   progs = {};
+  reliefT = reliefTarget();
+  rowsBuf = gl.createBuffer();
 
   const noise = await image('textures/noise.png');
   tex.noise = gl.createTexture();
@@ -183,10 +229,11 @@ BH.render = function (o) {
   const W = o.w || 540, H = o.h || 1200;
   canvas.width = W; canvas.height = H;
   const sw = Math.max(16, Math.round(W * Q.scale)), sh = Math.max(16, Math.round(H * Q.scale));
-  makeTargets(sw, sh, hdr, W, H);
+  makeTargets(sw, sh, hdr, W, H, hdr && P.jets > 0);
   const key = hdr ? 'f' : 'i';
   if (!progs[key]) progs[key] = {
-    scene: program('scene.vert', 'scene.frag', hdr), down: program('fullscreen.vert', 'bloom_down.frag', hdr),
+    relief: program('fullscreen.vert', 'relief.frag', hdr), glow: hdr ? program('scene.vert', 'glow.frag', hdr) : null,
+    down: program('fullscreen.vert', 'bloom_down.frag', hdr),
     up: program('fullscreen.vert', 'bloom_up.frag', hdr), comp: program('scene.vert', 'composite.frag', hdr),
   };
   const pg = progs[key];
@@ -201,17 +248,34 @@ BH.render = function (o) {
   U.uTick = Math.floor((t % LOOP_SECONDS) / LOOP_SECONDS * 4294967296) >>> 0;
   U.uFrame = Math.floor(t * 30) % 1024;
   U.uSkyW = BH.skyW;
-  U.uSteps = Q.steps; U.uOctaves = Q.octaves; U.uSheets = Q.sheets;
+  U.uSteps = Q.steps; U.uSheets = Q.sheets;
   const spread = 0.5 + 0.65 * P.glowSize;
   let norm = 0;
   for (let i = 0; i < targets.down.length; i++) norm += Math.pow(spread, i);
   U.uSpread = spread; U.uBloomNorm = 1 / norm;
 
   gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  const scene = sceneFor(pg, hdr, P.jets, Q.octaves);
+  if (targets.jets && !pg.jets) pg.jets = program('scene.vert', 'jets.frag', hdr);
+  const S = { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes, uRelief: reliefT.t };
   const t0 = performance.now();
-  use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes });
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, rowsBuf);
+  gl.bufferData(gl.UNIFORM_BUFFER, rangees(U.uTick, P.speed), gl.STREAM_DRAW);
+  use(pg.relief, U, S);
+  draw(reliefT);
+  if (targets.jets) {                 // la lumière des jets, que la scène lit
+    use(pg.jets, U, S);
+    draw(targets.jets);
+    S.uJetLight = targets.jets.t;
+  }
+  use(scene, U, S);
   draw(targets.scene);
   let prev = targets.scene;
+  if (hdr) {
+    use(pg.glow, U, { ...S, uScene: targets.scene.t, uLens: targets.scene.t2 });
+    draw(targets.glow);
+    prev = targets.glow;
+  }
   for (let i = 0; i < targets.down.length; i++) {
     const tx = i === 0 ? [0.5 / targets.down[0].w, 0.5 / targets.down[0].h] : [1 / prev.w, 1 / prev.h];   // 1er : pas d'un pixel de l'écran
     use(pg.down, { uTexel: tx, uKaris: i === 0 ? 1 : 0 }, { uSrc: prev.t });
@@ -224,7 +288,7 @@ BH.render = function (o) {
     draw(targets.up[i]);
     low = targets.up[i];
   }
-  use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uSkyLow: targets.scene.t3, uNoise: tex.noise, uSky: tex.sky });
+  use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uNoise: tex.noise, uSky: tex.sky });
   draw(null);
   const px = new Uint8Array(4);
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // attend la fin du rendu
@@ -232,7 +296,7 @@ BH.render = function (o) {
   const out0 = {};
   if (o.bench) {                      // mesure : n fois la passe de scène seule, puis la chaîne entière
     const n = o.bench, t1 = performance.now();
-    for (let i = 0; i < n; i++) { use(pg.scene, U, { uNoise: tex.noise, uSky: tex.sky, uLanes: tex.lanes }); draw(targets.scene); }
+    for (let i = 0; i < n; i++) { use(scene, U, S); draw(targets.scene); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, targets.scene.f);
     if (hdr) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
     else gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, new Uint32Array(1));
@@ -240,7 +304,7 @@ BH.render = function (o) {
   }
   if (o.benchComp) {                  // mesure : n fois la passe finale seule (ciel à la résolution de l'écran)
     const n = o.benchComp, t1 = performance.now();
-    for (let i = 0; i < n; i++) { use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uSkyLow: targets.scene.t3, uNoise: tex.noise, uSky: tex.sky }); draw(null); }
+    for (let i = 0; i < n; i++) { use(pg.comp, U, { uScene: targets.scene.t, uBloom: low.t, uLens: targets.scene.t2, uNoise: tex.noise, uSky: tex.sky }); draw(null); }
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     out0.comp = Math.round((performance.now() - t1) / n * 100) / 100;
   }

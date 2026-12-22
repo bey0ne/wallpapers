@@ -115,12 +115,18 @@ prévient et ne publie rien.
 - **Qualité automatique** : une puce de téléphone règle sa fréquence sur sa charge, et un fond
   d'écran léger la laisse au ralenti : chronométrer l'image à ce moment-là la ferait croire lente.
   L'app mesure donc une fois ce que la puce tient à pleine vitesse : une courte rafale d'images
-  jusqu'à ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau. Elle
-  garde le plus fin dont l'image prend au plus 30 % du temps entre deux images. Un téléphone chaud
-  peut brider sa puce et fausser la mesure : elle est alors refaite dès que l'état thermique
-  d'Android baisse, et la meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
+  jusqu'à ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau, jusqu'à
+  Haute. Elle garde le plus fin dont l'image prend au plus 30 % du temps entre deux images. Un
+  téléphone chaud peut brider sa puce et fausser la mesure : elle est alors refaite dès que l'état
+  thermique d'Android baisse, et la meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
   Android prévoit que le téléphone va chauffer (API thermique), ou quand des images dépassent
   l'intervalle entier entre deux images. La mesure est refaite à chaque mise à jour de l'app.
+- **Léger pour la puce** : ce qui vaut pour toute l'image n'est calculé qu'une fois par image (le relief du
+  disque, dans une petite carte, et la place de chaque rangée d'anneaux) ; les jets et le ciel ont leur
+  propre passe. Le programme de la scène reste ainsi court : mesuré sur un Adreno 840, un programme trop
+  long ralentit toute la scène d'un quart à un tiers, même quand le code en trop n'est jamais exécuté.
+- **L'écran d'accueil d'abord** : le fond d'écran demande à la puce une priorité basse, et envoie la scène
+  en deux moitiés, pour que les images de l'interface passent devant les siennes.
 - Les shaders (`app/src/main/assets/shaders/`) sont partagés tels quels avec un banc d'essai WebGL 2
   (`tools/harness/`), qui sert à produire les vignettes et les images de cette page dans Chrome.
 

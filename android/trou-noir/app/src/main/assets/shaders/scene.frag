@@ -10,37 +10,46 @@
 
 uniform highp uint uTick;    // phase de la boucle d'animation : 0 … 2^32 sur une heure
 
-uniform float uInner, uOuter, uSpeed, uDoppler, uTurb, uThick, uDust, uDisk, uSparks, uHeat;
-uniform float uLens, uRing, uJets;
+#include "disk.glsl"
+uniform float uSpeed, uDoppler, uThick, uDust, uDisk, uSparks, uHeat;
+uniform float uLens, uRing;
 uniform vec2 uRes, uOutRes;     // tailles de la scène et de la sortie (px)
 uniform vec3 uC1, uC2, uC3, uJetCol;
 uniform int uSteps;          // pas d'intégration par demi-tour
-uniform int uOctaves;        // finesse du bruit du disque
 uniform int uSheets;         // cellules par traversée franche du disque : 1 (éco) ou 3
+uniform sampler2D uRelief;   // carte du relief du gaz (relief.frag)
 uniform sampler2D uLanes;    // masque net des couloirs de poussière (tools/gen-lanes.js)
 
 in vec2 vQ;
 flat in vec3 vCam, vFw, vRt, vUp;
 flat in float vPix;
+#ifdef DEFERRED_SKY
+uniform sampler2D uNoise;    // bruit répétable : R amas doux, G filaments, B grain fin
+#else
 #include "sky.glsl"
+#endif
+#ifndef NO_JETS
+#ifdef DEFERRED_SKY
+uniform sampler2D uJetLight; // lumière des jets (jets.frag)
+#else
+#include "jets.glsl"
+#endif
+#endif
+// Octaves d'anneaux lues, de 3 à 5 selon la qualité. Fixées à la compilation, un programme par valeur : une octave
+// présente dans le code mais sautée coûterait presque autant qu'une octave lue.
+#ifndef OCT
+#define OCT 5
+#endif
 layout(location = 0) out vec4 fragColor;
 #ifdef DEFERRED_SKY
-// Le ciel est refait à la résolution de l'écran par composite.frag (sinon, en Éco ou en Normale, ses étoiles
-// prendraient la taille d'un pixel de la scène, puis seraient agrandies). Il lui faut : la transmission T
-// (alpha de fragColor) ; l'angle dont la lentille fait tourner le rayon dans son plan orbital (en deux
-// demi-flottants, la valeur arrondie puis le reste, pour garder la précision des 32 bits), l'empreinte du
-// pixel sur le ciel rapportée à sa taille et, encore, T : le poids du point quand la lentille est interpolée
-// (fragLens) ; le ciel tel que la scène le voit (fragSky), qu'il retire de fragColor. fragColor garde ce ciel
-// pour le halo (bloom), qui ne voit pas les détails fins.
+// La scène ne dessine pas le ciel : composite.frag le fait à la finesse de l'écran (sinon, en Éco ou en Normale, ses
+// étoiles prendraient la taille d'un pixel de la scène, puis seraient agrandies), et glow.frag pour le halo. Il leur
+// faut : la transmission T (alpha de fragColor) ; l'angle dont la lentille fait tourner le rayon dans son plan orbital
+// (en deux demi-flottants, la valeur arrondie puis le reste, pour garder la précision des 32 bits), l'empreinte du
+// pixel sur le ciel rapportée à sa taille et, encore, T : le poids du point quand la lentille est interpolée (fragLens).
 layout(location = 1) out vec4 fragLens;
-layout(location = 2) out vec4 fragSky;
 #endif
 
-const float HALF_PI = 1.57079632679;
-const float MAX_SWEEP = 10.9956;          // 3,5 π : image directe, image secondaire et anneau de photons
-const float BIG = 1.0e9;
-const float INV32 = 1.0 / 4294967296.0;
-const float KS = 3.0;                     // le disque s'arrête (en douceur) à 3 écarts-types du plan
 const float EK = 0.011109;                // exp(-KS² / 2)
 const float NORM = 2.46054;               // masse du profil vertical sur toute l'épaisseur (en écarts-types)
 // Une cellule ne parcourt pas plus de 8 % du rayon local. Le motif des couloirs de poussière n'y est lu qu'en un
@@ -48,8 +57,6 @@ const float NORM = 2.46054;               // masse du profil vertical sur toute 
 // poussiéreuse d'un pixel au suivant (pans à bord droit, dents en peigne). Mesuré en Ultra : écart à la référence
 // fine (LF 0,04) dans la zone touchée 7,1 → 3,6 niveaux sur 255 ; cellules éclairées +47 % (+60 % en Éco).
 const float LF = 0.08;
-const float ROWS0 = 5.0;                  // anneaux par doublement du rayon, première octave
-const float REPS0 = 2.0;                  // répétitions du bruit autour du disque, première octave
 const float TURNS1 = 1336.0;              // tours par boucle au rayon 1 (une orbite en 14 s au rayon 3)
 const float KAP = 8.0;                    // opacité du gaz et de la poussière : un gaz dense, qui fait des nuages
 const float TAPER = 0.3;                  // part de l'épaisseur qui reste au bord externe (le disque s'y amincit)
@@ -57,30 +64,12 @@ const float KZ0 = 3.0;                    // texels de bruit par écart-type de 
 const float LODBIAS = 1.0;                // flou des textures des motifs, en niveaux de mipmap
 
 // ---------------------------------------------------------------------------------------------------
-// Disque : anneaux concentriques tournant chacun à sa vitesse képlérienne (nombre entier de tours par
-// boucle). La rotation différentielle ne s'enroule donc jamais et l'animation boucle sans à-coup.
+// Matière du disque : un quart de cellule, sa densité, sa lumière (anneaux : voir uRow dans disk.glsl)
 // ---------------------------------------------------------------------------------------------------
-vec3 ringRow(float i, float rows, float th01, float reps, float lod, uint seed, float turnsScale, float sgn, float zt) {
-    vec3 h = hash3(uvec3(uint(int(i) + 8192), seed, 81u));
-    uint turns = uint(turnsScale * exp2(-1.5 * (i + 0.5) / rows) + 0.5);
-    float ph = float(turns * uTick) * INV32;
-    vec2 uv = vec2((th01 + sgn * ph) * reps + h.x, (floor(h.y * 256.0) + 0.5 + zt) / 256.0);
-    return textureLod(uNoise, uv, lod).rgb;
-}
-
-vec3 ringNoise(float lr, float th01, float rows, float reps, float lod, uint seed, float turnsScale, float sgn, float zt) {
-    float y = lr * rows;
-    float iy = floor(y);
-    float f = y - iy;
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(ringRow(iy, rows, th01, reps, lod, seed, turnsScale, sgn, zt),
-               ringRow(iy + 1.0, rows, th01, reps, lod, seed, turnsScale, sgn, zt), f);
-}
-
 // Température relative du gaz (profil de Novikov-Thorne) : nulle au bord interne, 1 juste après.
 float tprof(float r) {
-    float x = max(r / uInner, 1.0);
-    return sqrt(sqrt((1.0 - inversesqrt(x)) / (x * x * x))) * 2.049;
+    float y = inversesqrt(max(r / uInner, 1.0));
+    return sqrt(sqrt(1.0 - y) * y * y * y) * 2.049;
 }
 
 vec3 ramp(float q) {
@@ -90,32 +79,25 @@ vec3 ramp(float q) {
     return mix(c, vec3(m), uHeat * smoothstep(0.9, 1.6, q));
 }
 
-float erfB(float x) {                      // erreur < 2e-4
-    float x2 = x * x;
-    float ax = 0.147 * x2;
+vec4 erfB(vec4 x) {                        // erreur < 2e-4
+    vec4 x2 = x * x, ax = 0.147 * x2;
     return sign(x) * sqrt(1.0 - exp(-x2 * (1.2732395 + ax) / (1.0 + ax)));
 }
 
-// Quart d'une cellule qui traverse plus d'un écart-type de hauteur : la hauteur y passe de a à b (en écarts-types
-// de ce quart), presque linéairement. Densité moyenne (1 au cœur du plan), profil gaussien ramené à zéro au bord de
-// l'épaisseur ; et part de sa masse dans les couches externes (vers 1,1 à 1,5 écart-type du plan), pondérée par la
+// Cellule qui traverse plus d'un écart-type de hauteur : la hauteur y passe presque linéairement, dans chaque quart,
+// d'une valeur de x à la suivante (en écarts-types locaux ; x0 au début de la cellule, puis x à la fin de chaque
+// quart). dens : densité moyenne de chaque quart (1 au cœur du plan), profil gaussien ramené à zéro au bord de
+// l'épaisseur ; halo : part de sa masse dans les couches externes (vers 1,1 à 1,5 écart-type du plan), pondérée par la
 // densité. Un quart presque à hauteur constante prend la valeur en son milieu ; un quart tout entier au-delà de
 // 1,5 écart-type, d'un même côté du plan, est tout entier dans les couches externes.
-vec2 quarterMass(float a, float b) {
-    if (abs(b - a) < 0.05) {
-        float m = 0.5 * (a + b);
-        return vec2(max(exp(-0.5 * m * m) - EK, 0.0) * (1.0 / (1.0 - EK)), smoothstep(0.9, 1.7, abs(m)));
-    }
-    const float k = 0.70710678;
-    float ea = erfB(a * k), eb = erfB(b * k);
-    float dens = max(1.2533141 * (eb - ea) / (b - a) - EK, 0.0) * (1.0 / (1.0 - EK));
-    float halo = 1.0;
-    if (a * b < 0.0 || min(abs(a), abs(b)) < 1.5) {
-        float c1 = erfB(clamp(b, -1.1, 1.1) * k) - erfB(clamp(a, -1.1, 1.1) * k);
-        float c2 = erfB(clamp(b, -1.5, 1.5) * k) - erfB(clamp(a, -1.5, 1.5) * k);
-        halo = clamp(1.0 - 0.5 * (c1 + c2) / (eb - ea), 0.0, 1.0);
-    }
-    return vec2(dens, halo);
+void steepMass(float x0, vec4 x, out vec4 dens, out vec4 halo) {
+    const float k = 0.70710678, e1 = 0.728668, e2 = 0.866386;          // e1, e2 = erf(1,1 k), erf(1,5 k)
+    vec4 a = vec4(x0, x.xyz), d = x - a, m = 0.5 * (a + x);
+    vec4 eb = erfB(x * k), ea = vec4(erfB(vec4(x0 * k)).x, eb.xyz), de = eb - ea;
+    vec4 level = step(abs(d), vec4(0.05));
+    vec4 inner = clamp(eb, -e1, e1) - clamp(ea, -e1, e1) + clamp(eb, -e2, e2) - clamp(ea, -e2, e2);
+    dens = max(mix(1.2533141 * de / (d + level), exp(-0.5 * m * m), level) - EK, 0.0) * (1.0 / (1.0 - EK));
+    halo = mix(clamp(1.0 - 0.5 * inner / (de + step(abs(de), vec4(1.0e-6))), 0.0, 1.0), smoothstep(0.9, 1.7, abs(m)), level);
 }
 
 // Une cellule longue lit ses textures moyennées sur sa partie visible : le bruit y perd des détails, donc de la
@@ -128,15 +110,15 @@ vec2 quarterMass(float a, float b) {
 // baisse, et ses seuils éclaircissaient le disque (de 11 % en Éco sous l'ombre).
 // Part de la variance du bruit qui subsiste quand il est lu au niveau de flou l (mesurée sur noise.png en lecture
 // trilinéaire ; une rampe suffit à partir du niveau 2, à 0,03 près), par canal : R amas doux, G filaments,
-// B grain fin. NVAR : leur variance sans flou. NMEAN : leur moyenne, vers laquelle s'estompe une octave trop fine
-// pour le pixel (s'estomper vers 0,5 assombrirait le motif adouci, d'autant plus qu'il est moyenné).
+// B grain fin. NVAR : leur variance sans flou. Une octave trop fine pour le pixel s'estompe vers la moyenne du bruit
+// (NMEAN) : vers 0,5, elle assombrirait le motif adouci, d'autant plus qu'il est moyenné.
 const vec3 NVAR = vec3(0.0412, 0.0528, 0.0410);
-// Octaves d'anneaux de la qualité la plus fine. Une qualité réduite en lit moins (uOctaves) : les autres comptent
-// comme des octaves trop fines pour la cellule (à leur moyenne, leur variance dans les moments). Sans elles, le
-// motif était renormalisé sur moins d'octaves : plus contrasté, et l'image plus claire.
-const int OCTAVES = 5;                    // borne fixe des boucles : uOctaves ne la dépasse jamais
+// Octaves d'anneaux de la qualité la plus fine. Une qualité réduite en lit moins (OCT) : les autres comptent comme
+// des octaves trop fines pour la cellule (à leur moyenne, leur variance dans les moments). Sans elles, le motif
+// était renormalisé sur moins d'octaves : plus contrasté, et l'image plus claire.
+const int OCTAVES = 5;
+const float LREPS[OCTAVES] = float[OCTAVES](1.0, 1.5849625, 2.3219281, 3.0, 3.5849625);   // log2 des répétitions : 2, 3, 5, 8, 12
 const float WSUM = 3.23310256;             // 1 + 0,78 + 0,78² + 0,78³ + 0,78⁴ : poids total des octaves
-const vec3 NMEAN = vec3(0.4829, 0.5252, 0.4940);
 vec3 noiseKeep(float l) {
     return clamp((vec3(6.4, 6.1, 5.4) - l) * vec3(0.27027, 0.22727, 0.25), 0.0, 1.0);
 }
@@ -144,123 +126,99 @@ vec3 noiseKeep(float l) {
 // Moments E[s], E[s²], E[s³], E[s⁴] de s = smoothstep(a, b, x) quand x a perdu la variance v. La transition de
 // s^n (sa dérivée, vue comme une densité sur [a, b] de largeur w) a pour centre a + SSM[n] w et pour variance
 // SSV[n] w² ; on l'élargit autour de son centre jusqu'à ce que sa variance ait gagné v. Avec v = 0, ce sont
-// exactement les puissances du seuil.
+// exactement les puissances du seuil. ssWiden donne cet élargissement, le même pour toute la cellule.
 const vec4 SSM = vec4(0.5, 0.628571, 0.692857, 0.732867);
 const vec4 SSV = vec4(0.05, 0.033469, 0.024494, 0.019150);
-vec4 ssMoments(float a, float b, float v, float x) {
-    float w = b - a;
-    vec4 t = clamp(SSM + ((x - a) / w - SSM) * inversesqrt(1.0 + v / (SSV * (w * w))), 0.0, 1.0);
+vec4 ssWiden(float a, float b, float v) { return inversesqrt(1.0 + v / (SSV * ((b - a) * (b - a)))); }
+vec4 ssMoments(float a, float b, vec4 widen, float x) {
+    vec4 t = clamp(SSM + ((x - a) / (b - a) - SSM) * widen, 0.0, 1.0);
     vec4 s = t * t * (3.0 - 2.0 * t);
     return vec4(s.x, s.y * s.y, s.z * s.z * s.z, (s.w * s.w) * (s.w * s.w));
 }
 
-// Moyenne, entre les rayons r1 et r2, du dégradé du bord externe (1 en deçà de 0,62 uOuter, 0 au bord) :
-// le long d'une cellule longue qui entre par le bord, la matière croît fortement. v : variance perdue par le
-// tracé irrégulier du bord (même élargissement que ssMoments).
-float edgeAvg(float r1, float r2, float v) {
-    float c = 0.81 * uOuter, h = 0.5 * sqrt(0.1444 * uOuter * uOuter + 20.0 * v);
-    float a = c + h, b = c - h;
-    if (abs(r2 - r1) < 1.0e-3 * uOuter) return smoothstep(a, b, 0.5 * (r1 + r2));
-    float s1 = clamp((r1 - a) / (b - a), 0.0, 1.0), s2 = clamp((r2 - a) / (b - a), 0.0, 1.0);
-    float f1 = (b - a) * s1 * s1 * s1 * (1.0 - 0.5 * s1) + min(r1 - b, 0.0);
-    float f2 = (b - a) * s2 * s2 * s2 * (1.0 - 0.5 * s2) + min(r2 - b, 0.0);
-    return clamp((f2 - f1) / (r2 - r1), 0.0, 1.0);
+// Dégradé du bord externe (1 en deçà de 0,62 uOuter, 0 au bord), dont la transition est élargie par la variance v
+// perdue par le tracé irrégulier du bord (comme ssMoments) : (rayon où elle finit, sa largeur, -1 / largeur).
+vec3 edgeOf(float v) {
+    float w = sqrt(0.1444 * uOuter * uOuter + 20.0 * v);
+    return vec3(0.81 * uOuter + 0.5 * w, w, -1.0 / w);
+}
+// Sa moyenne entre les rayons r1 et r2 : le long d'une cellule longue qui entre par le bord, la matière croît fortement.
+float edgeAvg(float r1, float r2, vec3 e) {
+    vec2 q = vec2(r1, r2) - e.x;
+    if (abs(q.y - q.x) < 1.0e-3 * uOuter) return smoothstep(0.0, 1.0, 0.5 * (q.x + q.y) * e.z);
+    vec2 s = clamp(q * e.z, 0.0, 1.0), f = min(q + e.y, 0.0) - e.y * s * s * s * (1.0 - 0.5 * s);
+    return clamp((f.y - f.x) / (q.y - q.x), 0.0, 1.0);
 }
 
-// Un quart de cellule du disque traversée par le rayon : émission (prémultipliée) et opacité.
-//   fr, fth   : empreinte du pixel de la scène sur le disque (en rayon, en azimut) : bords adoucis. Le motif est
-//               rendu à la finesse d'un point de l'écran (kOut fois cette empreinte)
-//   frB, fthB : étendue sur laquelle le quart est moyenné, au moins l'empreinte
+// Bruit d'une octave d'anneaux, en écart à sa moyenne : les rangées i et i + 1 (row, voir uRow) mélangées par f.
+//   reps : répétitions autour du disque ; z : hauteur dans le gaz, en texture ; l : niveau de flou
+vec3 ring(vec4 row, float f, float th01, float reps, float z, float l) {
+    vec3 a = textureLod(uNoise, vec2(th01 * reps + row.x, row.y + z), l).rgb;
+    vec3 b = textureLod(uNoise, vec2(th01 * reps + row.z, row.w + z), l).rgb;
+    return mix(a, b, f) - NMEAN;
+}
+
+// Ce que les quatre quarts d'une cellule ont en commun : calculé une fois (fin de diskCell), et non par quart.
+struct Cell {
+    float hwP, hw;              // demi-empreinte du pixel ; demi-étendue en rayon sur laquelle le quart est moyenné
+    float sgn, php;             // sens de rotation du disque ; angle des grandes structures, en tours
+    float lod0, lodBig;         // niveaux de flou : anneaux (pour une répétition autour du disque), grandes structures
+    vec2 laneR, laneT;          // étendue du quart dans le masque des couloirs : le long du rayon, le long de l'orbite
+    vec3 fadeA; vec2 fadeB;     // effacement de chaque octave trop fine pour cette étendue
+    vec4 wFil, wCl;             // élargissement des seuils : filaments, amas…
+    float wDust, spark;         // … poussière ; étincelles (ou leur éclat moyen, sans la dernière octave)
+    float ke;                   // amplitude du tracé irrégulier du bord externe
+    vec3 edge;                  // son dégradé (edgeOf)
+    float ge, tOut, kT;         // décalage Doppler ; température au bord externe, et 1 / (1 - elle)
+    float hf;                   // part des couches externes dans toute la masse de la cellule
+};
+
+// Un quart de cellule du disque traversée par le rayon : sa lumière s'ajoute à C, son opacité réduit T.
+//   r, rA, rB : rayon en son milieu, à son début, à sa fin ; th01 : azimut du milieu, en tours
+//   x, dx     : hauteur du milieu, en écarts-types locaux, et sa variation d'un bout à l'autre
+//   halo      : part des couches externes (diffuses et poussiéreuses) au milieu
 //   colm      : épaisseurs de disque traversées dans ce quart (1 = tout le disque vu de face)
-//   halo      : part des couches externes (diffuses et poussiéreuses) au milieu du quart
-//   hf        : part des couches externes dans toute la masse de la cellule
-vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, float xr, float dxr, float colm, float halo, float hf,
-               float rA, float rB, float ge, float tOut,
-               float turnsScale, float sgn) {
-    float hwP = 0.5 * max(fr, 1.0e-5);
-    float cov = clamp((min(r + hwP, uOuter) - max(r - hwP, uInner)) / (2.0 * hwP), 0.0, 1.0);
-    if (cov <= 0.0) return vec4(0.0);
-    float hw = max(0.5 * frB, hwP);
-    fthB = max(fthB, fth);
-    float lo = max(r - hw, uInner), hi = min(r + hw, uOuter);
-    float w = max(hi - lo, 0.0);
-    float rs = lo + 0.5 * w;
-    float lr = log2(rs);
-    float th = th01;
+void shadeQuarter(inout vec3 C, inout float T, Cell c, float r, float rA, float rB, float th01, float x, float dx, float halo, float colm) {
+    float cov = clamp((min(r + c.hwP, uOuter) - max(r - c.hwP, uInner)) * 0.5 / c.hwP, 0.0, 1.0);
+    float lo = clamp(r - c.hw, uInner, uOuter), w = max(min(r + c.hw, uOuter) - lo, 0.0);
+    float lr = log2(lo + 0.5 * w);
 
     // --- grandes structures : bras spiraux en rotation rigide (lente)
-    uint turnsP = uint(turnsScale * 0.012 + 0.5);
-    float php = float(turnsP * uTick) * INV32;
-    float lodBig = max(log2(max(max(fthB / TAU * 2.0, 2.0 * hw / (rs * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
-    // empreinte d'un point de l'écran : celle du pixel de la scène, à l'échelle de l'écran
-    float kOut = min(1.0, min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y));
-    float hwO = hwP * kOut, fthO = fth * kOut;
-    float lodBigP = max(log2(max(max(fthO / TAU * 2.0, 2.0 * hwO / (rs * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
-    vec2 suv = vec2((th + sgn * php) * 2.0 - sgn * lr * 0.62, lr * 0.9 + 0.37);
-    vec3 big = textureLod(uNoise, suv, lodBig).rgb;
+    vec2 suv = vec2((th01 + c.php) * 2.0 - c.sgn * lr * 0.62, lr * 0.9 + 0.37);
+    float big = textureLod(uNoise, suv, c.lodBig).r;
     // Couloirs de poussière : un seuil sur deux couches du bruit (voir tools/gen-lanes.js). Appliqué au bruit déjà
     // flouté, ce seuil ne rendait pas la moyenne du masque net : la cellule s'assombrissait d'autant plus que le
     // quart était long, et un flou plus court que le quart laissait ses lectures successives glisser sur les
     // couloirs (stries verticales). Le masque net est précalculé, et lu en moyenne sur l'étendue du quart : en rayon
     // sur toute sa longueur, le long de l'orbite sur sa largeur seulement (filtrage anisotrope ; un flou rond
     // élargirait les couloirs en travers et assombrirait le disque). Texture : u = suv.x, v = (suv.y - 0,75) / 4.
-    float dl = 2.0 * hw / (rs * 0.6931);                       // étendue du quart en log2(r)
-    float lane = textureGrad(uLanes, vec2(suv.x, (suv.y - 0.75) * 0.25), vec2(-sgn * 0.62 * dl, 0.225 * dl),
-                             vec2(fthB / TAU * 2.0, 0.0)).r;
+    float lane = textureGrad(uLanes, vec2(suv.x, (suv.y - 0.75) * 0.25), c.laneR, c.laneT).r;
 
     // --- anneaux en rotation différentielle : de plus en plus fins et étirés le long des orbites
     // (les couches externes, diffuses, se passent des octaves fines)
-    float soft = 0.0, ridge = 0.0, fine = 0.5;
-    float amp = 1.0, rows = ROWS0, reps = REPS0;
-    float lod0 = log2(max(fthB / TAU * 256.0, 1.0e-3));
-    float kFade = rs * 0.173275 / hw;          // atténuation d'une octave : kFade / rangées - 0,25
-    for (int j = 0; j < OCTAVES; j++) {
-        vec3 n = NMEAN;                        // octave que cette qualité ne lit pas, ou trop fine : sa moyenne
-        float fade = clamp(kFade / rows - 0.25, 0.0, 1.0);
-        if (j < uOctaves && fade > 0.0) {
-            float kz = KZ0 * exp2(float(j));
-            float l = max(max(lod0 + log2(reps), log2(max(dxr * kz, 1.0e-3))), 0.0) + LODBIAS;
-            n = mix(NMEAN, ringNoise(lr, th, rows, reps, l, uint(j) * 131u, turnsScale, sgn, xr * kz), fade);
-        }
-        soft += amp * n.r;
-        ridge += amp * n.g;
-        fine = n.b;
-        amp *= 0.78;
-        rows *= 2.0;
-        reps = floor(reps * 1.5 + 0.5);
-    }
-    soft *= 1.0 / WSUM;
-    ridge *= 1.0 / WSUM;
-
-    // Variance du motif que la cellule ôte au-delà de l'empreinte d'un point de l'écran, octave par octave (mêmes
-    // niveaux de flou et atténuations que ci-dessus, sans lecture ; une octave non lue a tout ôté). Canaux R et G ;
-    // B pour la dernière octave.
-    vec2 lost = vec2(0.0);
-    float lod0P = log2(max(fthO / TAU * 256.0, 1.0e-3));
-    float kFadeP = rs * 0.173275 / hwO;
-    float iRows = 1.0 / ROWS0, fade = 0.0, fadeP = 0.0, l = 0.0, lP = 0.0;
-    amp = 1.0;
-    reps = REPS0;
-    for (int j = 0; j < OCTAVES; j++) {
-        float lr2 = log2(reps);
-        fade = j < uOctaves ? clamp(kFade * iRows - 0.25, 0.0, 1.0) : 0.0;
-        fadeP = clamp(kFadeP * iRows - 0.25, 0.0, 1.0);
-        l = max(lod0 + lr2, 0.0) + LODBIAS;
-        lP = max(lod0P + lr2, 0.0) + LODBIAS;
-        lost += amp * amp * max(fadeP * fadeP * noiseKeep(lP).rg - fade * fade * noiseKeep(l).rg, 0.0);
-        amp *= 0.78;
-        iRows *= 0.5;
-        reps = floor(reps * 1.5 + 0.5);
-    }
-    lost *= NVAR.rg * (0.74 / (WSUM * WSUM));     // 0,74 : deux rangées d'anneaux mélangées, en moyenne
-    float lostFine = max(fadeP * fadeP * noiseKeep(lP).b - fade * fade * noiseKeep(l).b, 0.0) * (NVAR.b * 0.74);
+    float lz = log2(max(dx * KZ0, 1.0e-3)), z = x * (KZ0 / 256.0);
+    vec3 y = lr * vec3(5.0, 10.0, 20.0), i = floor(y), f = y - i;
+    f = f * f * (3.0 - 2.0 * f);
+    vec3 l = max(max(c.lod0 + vec3(LREPS[0], LREPS[1], LREPS[2]), lz + vec3(0.0, 1.0, 2.0)), 0.0) + LODBIAS;
+    vec3 n = c.fadeA.x * ring(uRow[int(i.x) + ROW0], f.x, th01, 2.0, z, l.x)
+           + (0.78 * c.fadeA.y) * ring(uRow[int(i.y) + ROW1], f.y, th01, 3.0, z * 2.0, l.y)
+           + (0.6084 * c.fadeA.z) * ring(uRow[int(i.z) + ROW2], f.z, th01, 5.0, z * 4.0, l.z);
+#if OCT > 3
+    vec2 y2 = lr * vec2(40.0, 80.0), i2 = floor(y2), f2 = y2 - i2;
+    f2 = f2 * f2 * (3.0 - 2.0 * f2);
+    vec2 l2 = max(max(c.lod0 + vec2(LREPS[3], LREPS[4]), lz + vec2(3.0, 4.0)), 0.0) + LODBIAS;
+    n += (0.474552 * c.fadeB.x) * ring(uRow[int(i2.x) + ROW3], f2.x, th01, 8.0, z * 8.0, l2.x);
+#endif
+#if OCT > 4
+    vec3 last = c.fadeB.y * ring(uRow[int(i2.y) + ROW4], f2.y, th01, 12.0, z * 16.0, l2.y);
+    n += 0.37015056 * last;
+#endif
+    float soft = NMEAN.r + n.r * (1.0 / WSUM), ridge = NMEAN.g + n.g * (1.0 / WSUM);
 
     // --- matière : moyennes sur le motif net que couvre la cellule (voir ssMoments)
-    float lostB = NVAR.r * max(noiseKeep(lodBigP).r - noiseKeep(lodBig).r, 0.0);
-    vec4 mF = ssMoments(0.42, 0.68, lost.g, ridge);                                           // filaments
-    vec4 mC = ssMoments(0.36, 0.66, 0.49 * lost.r + 0.09 * lostB, mix(soft, big.r, 0.30));      // amas
-    float ke = uOuter * 0.34 * uTurb;
-    float edge = edgeAvg(rA + (big.r - 0.5) * ke, rB + (big.r - 0.5) * ke, ke * ke * lostB);
+    vec4 mF = ssMoments(0.42, 0.68, c.wFil, ridge);                                           // filaments
+    vec4 mC = ssMoments(0.36, 0.66, c.wCl, mix(soft, big, 0.30));                             // amas
+    float edge = edgeAvg(rA + (big - 0.5) * c.ke, rB + (big - 0.5) * c.ke, c.edge);
     // Densité D = (0,30 + 1,3 amas)(0,55 + 0,9 fil) et éclat G = (0,10 + 1,9 fil²)(0,40 + amas), dosés par uTurb.
     // Le gaz dense est aussi le plus brillant : l'émission suit la moyenne du produit G·D, pas le produit des
     // moyennes. Amas et filaments sont indépendants, et tout est polynomial en eux : les moments suffisent.
@@ -273,85 +231,47 @@ vec4 shadeCell(float r, float th01, float fr, float fth, float frB, float fthB, 
     float filW = (u0 * u0 * mF.x + u0 * u * ((0.10 * mF.x + 1.9 * mF.z) * Gc + (0.55 * mF.x + 0.9 * mF.y) * Dc)
                 + u * u * (0.055 * mF.x + 0.09 * mF.y + 1.045 * mF.z + 1.71 * mF.w) * GDc) / GD;
 
-    // --- lumière : la température règle la couleur et l'éclat ; le décalage Doppler la déplace
-    float kT = 1.0 / (1.0 - tOut);
-    float q0 = (tprof(lo + w * 0.1667) * ge - tOut) * kT;
-    float q1 = (tprof(rs) * ge - tOut) * kT;
-    float q2 = (tprof(lo + w * 0.8333) * ge - tOut) * kT;
-    float i0 = exp2(4.3 * (q0 - 1.0)) / 3.0, i1 = exp2(4.3 * (q1 - 1.0)) / 3.0, i2 = exp2(4.3 * (q2 - 1.0)) / 3.0;
-    float inten = i0 + i1 + i2;
-    float qm = (q0 * i0 + q1 * i1 + q2 * i2) / inten;
+    // --- lumière : la température règle la couleur et l'éclat ; le décalage Doppler la déplace. Moyenne sur l'étendue
+    // du quart, en deux points de Gauss
+    vec2 q = (vec2(tprof(lo + w * 0.211325), tprof(lo + w * 0.788675)) * c.ge - c.tOut) * c.kT;
+    vec2 e = 0.5 * exp2(4.3 * (q - 1.0));
+    float inten = e.x + e.y, qm = dot(q, e) / inten;
     vec3 S = ramp(qm + uTurb * 0.30 * (filW - 0.45)) * (inten * (GD / density) * uDisk * 4.0);
 
     // --- transfert : gaz émetteur et poussière (dans les couches externes) mélangés dans la cellule
-    float tauE = KAP * 1.98 * density * edge * colm * (1.0 - 0.6 * hf);
-    float sm = ssMoments(0.05, 0.45, lost.r, soft).x;
-    float tauD = KAP * uDust * 17.0 * lane * edge * sm * hf * colm;
-    float tau = tauE + tauD;
+    float gas = 1.98 * density, dust = uDust * 17.0 * lane * ssMoments(0.05, 0.45, vec4(c.wDust), soft).x;
+    float tau = KAP * edge * colm * (gas * (1.0 - 0.6 * c.hf) + dust * c.hf);
     float alpha = 1.0 - exp(-tau);
     // La lumière qui sort : la part de l'opacité due au gaz émetteur (le reste est de la poussière) et
     // l'assombrissement des couches externes, pris au milieu du quart.
-    float tEq = 1.98 * density * (1.0 - 0.6 * halo), tDq = uDust * 17.0 * lane * sm * halo;
+    float gasM = gas * (1.0 - 0.6 * halo), dustM = dust * halo;
     float sq = (1.0 - 0.15 * halo) * (1.0 - 0.8 * uDust * lane * (1.0 - halo));
-    vec3 emit = S * (alpha * sq * tEq / max(tEq + tDq, 1.0e-6));
+    vec3 emit = S * (alpha * sq * gasM / max(gasM + dustM, 1.0e-6));
 
-    // --- étincelles : débris brillants entraînés par le disque, près du plan
+    // --- étincelles : débris brillants entraînés par le disque, près du plan ; sans la dernière octave, qui les porte,
+    // il n'en reste que l'éclat moyen
     if (uSparks > 0.0) {
-        float sp2 = ssMoments(0.80, 0.97, lostFine, fine).y;
+#if OCT > 4
+        float sp2 = ssMoments(0.80, 0.97, vec4(c.spark), NMEAN.b + last.b).y;
+#else
+        float sp2 = c.spark;
+#endif
         emit += ramp(qm + 0.3) * (sp2 * 14.0 * uSparks * edge * (0.25 + inten) * (1.0 - halo) * min(colm * 1.44, 1.0));
     }
-    return vec4(emit * cov, alpha * cov);
+    C += (T * cov) * emit;
+    T *= 1.0 - alpha * cov;
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Ciel
 // ---------------------------------------------------------------------------------------------------
-float erfA(float x) { return sign(x) * sqrt(1.0 - exp(-1.2732 * x * x)); }
 
-#ifndef NO_JETS
-// Lumière d'un jet (gaussien autour de l'axe du disque) le long d'un segment du rayon.
-vec3 jetSegment(vec3 a, vec3 b) {
-    vec3 ab = b - a;
-    float L = max(length(ab), 1.0e-4);
-    vec3 dir = ab / L;
-    float sg2 = max(dir.x * dir.x + dir.z * dir.z, 1.0e-4);
-    float sm = -(a.x * dir.x + a.z * dir.z) / sg2;
-    vec3 pc = a + dir * clamp(sm, 0.0, L);
-    float y = abs(pc.y);
-    float env = smoothstep(1.0, 3.0, y) * exp(-y / 8.5) * (1.0 - smoothstep(22.0, 40.0, y));
-    if (env < 1.0e-3) return vec3(0.0);
-    float wj = 0.26 + 0.05 * y;
-    vec2 pm = a.xz + dir.xz * sm;
-    float k = sqrt(sg2) / wj;
-    float e = exp(-dot(pm, pm) / (wj * wj));
-    if (e < 1.0e-3) return vec3(0.0);
-    float along = e * (0.8862 / k) * (erfA((L - sm) * k) - erfA(-sm * k));
-    float ph = float(240u * uTick) * INV32;
-    vec2 kuv = vec2(y * 0.045 - ph, 0.31 + 0.2 * sign(pc.y));
-    float knots = mix(textureLod(uNoise, kuv, 2.0).r, textureLod(uNoise, kuv * vec2(3.1, 1.0) + 0.47, 1.0).g, 0.4);
-    return uJetCol * (uJets * 1.5 * along * env * (0.55 + 0.9 * knots));
-}
-#endif
 
 // Constantes du rayon pour les cellules du disque (fixées au début de main).
 float gK, gAn, gPhin, gSig, gIsig, gDpsi, gNy, gSgn, gLz, gTurns;
 float gW3 = 1.0, gPhi3 = 0.0;                     // poids de la 3e traversée et son entrée (caméra dans le disque)
 vec3 gEr, gEt;
 
-#ifndef NO_JETS
-// Le rayon peut-il passer dans un jet entre les angles p1 et p2 de son plan ? Un jet n'éclaire qu'à moins de
-// 0,68 + 0,13 × sa hauteur de l'axe (plus loin, sa lumière tombe sous le millième). Un point du plan du rayon à
-// l'angle p et à la distance r = 1 / u du trou est à la hauteur r A et à r √(1 - A²) de l'axe, où
-// A = An cos(p - phin) : il ne peut être dans un jet que si √(1 - A²) ≤ 0,68 u + 0,13 |A|. Le test prend le plus
-// grand |A| du segment et son plus grand u, élargi de 10 % (la corde passe un peu plus près du trou que ses
-// bouts), avec de la marge (1 et 0,2 au lieu de 0,68 et 0,13).
-bool jetReach(float p1, float p2, float uMax) {
-    float c = max(abs(cos(p1 - gPhin)), abs(cos(p2 - gPhin)));
-    if (floor((p1 - gPhin) / PI) != floor((p2 - gPhin) / PI)) c = 1.0;     // le segment passe par |A| = An
-    float A = gAn * c;
-    return sqrt(max(1.0 - A * A, 0.0)) <= 1.1 * uMax + 0.2 * A;
-}
-#endif
 
 // Le rayon (u, v) à phi + d, depuis son état (u, v) en phi : développement limité à l'ordre 3.
 vec2 rayAt(float d, float u, float v) {
@@ -369,40 +289,18 @@ float cellLimit(float u, float v, float hmax, float uMinDisk) {
     return LF * inversesqrt(1.0 + vq * vq);
 }
 
-// Relief du gaz : le gaz dense est gonflé. L'écart-type local du profil vertical est multiplié par s, tiré de la
-// première octave d'anneaux (canal R : les amas de shadeCell) ; la masse de chaque colonne ne change pas.
-const float RLF = 0.42;                   // log de s par unité de turbulence et par écart-type du bruit
-const float RCL = 1.5;                    // bruit borné (écarts-types)
-float gSMax = 1.0;                        // s maximal : la traversée du disque va jusqu'à KS écarts-types gonflés
 float gHmax = 1.0;                        // pas d'intégration maximal (hmax), recopié pour le filtre du relief
+vec2 gMap;                                // place d'un rayon dans la carte du relief : (log2 r - gMap.x) gMap.y
 // Origine de la chaîne de cellules en cours : 1 si ses bords sont à phi fixe (entrée par la surface du disque, grille,
 // fin de traversée), 0 s'ils sont à distance fixe de la caméra (la caméra est dans l'épaisseur et le rayon y entre
 // dès son départ). Le rayon voisin, dans le même plan, découpe alors ses cellules aux mêmes phi ou aux mêmes
 // distances, ce qui fixe le glissement du point lu d'un pixel à l'autre (voir diskCell).
 float gAnchorPhi = 1.0;
-// Relief en un point du rayon (rayon r, azimut th01 en tours), en écarts-types du bruit, filtré. Le filtre ne
-// dépend que de l'état local du rayon (vq = v / u, angle sphi, écart du rayon voisin jf), jamais du découpage en
-// cellules : un quart de la cellule la plus longue qui puisse commencer ici, ou l'empreinte du pixel si elle est
-// plus large. Une octave trop fine pour cette empreinte s'efface vers la moyenne, comme dans shadeCell.
-// L'écart du rayon voisin est pris à phi égal : il est ramené à la largeur du faisceau, puis au rayon du disque
-// (facteur 1 / (1 + vq²)). Brut, il exploserait pour un rayon presque radial, dans l'axe du trou noir, et y
-// effacerait le relief : un point sombre au centre quand le disque passe devant.
-float reliefZ(float r, float th01, float vq, float sphi, float jf) {
-    float dphi = 0.25 * min(LF * inversesqrt(1.0 + vq * vq), gHmax);
-    float hw = max(max(0.5 * r * abs(vq) * dphi, 0.25 * jf * r * r / (1.0 + vq * vq)), 1.0e-5);
-    float fA = max(abs(gNy) * dphi, abs(sphi) * gDpsi) / TAU;
-    float lod = max(log2(fA * REPS0 * 256.0), 0.0);
-    float fade = clamp(r * 0.173275 / (hw * ROWS0) - 0.25, 0.0, 1.0);
-    float n = ringNoise(log2(r), th01, ROWS0, REPS0, lod, 0u, gTurns, gSgn, 0.0).r;
-    return (n - NMEAN.r) * 4.93 * fade;
-}
-// Gaz à la hauteur x (en écarts-types du disque lisse), pour un relief z et un amincissement tp :
-// (densité, densité des couches externes, écart-type local s).
-vec3 reliefDensity(float x, float z, float tp) {
-    float sc = exp(RLF * uTurb * clamp(z, -RCL, RCL)) * tp;
-    float xs = x / sc;
-    float g = max(exp(-0.5 * xs * xs) - EK, 0.0) / sc;
-    return vec3(g, g * smoothstep(0.9, 1.7, abs(xs)), sc);
+// Relief du gaz aux points d'une cellule (azimut th01 en tours, lr de mapLo à mapHi ramené de 0 à 1), lu dans sa carte
+// (relief.frag). Le filtre ne dépend que de l'état local du rayon au milieu de la cellule, jamais du découpage en
+// cellules : mix4 choisit le niveau de flou, et une octave trop fine pour l'étendue lue s'efface vers 1 (keep).
+float reliefAt(float lr, float th01, vec4 mix4, float keep) {
+    return 1.0 + keep * (RMAP.x - 1.0 + RMAP.y * dot(textureLod(uRelief, vec2(th01, lr), 0.0), mix4));
 }
 // s le long de la cellule (f de 0 à 1), linéaire entre ses cinq points
 float sAt(float s0, vec4 sv, float f) {
@@ -453,63 +351,71 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     float rA = 1.0 / (u + du * ta), rB = 1.0 / (u + du * tb);
     vec4 rq = 1.0 / (u + du * (ta + tq * vec4(1.0, 2.0, 3.0, 4.0)));
     bool shallow = abs(xb - xa) <= 1.0;
-    // Relief et densité en cinq points le long de la cellule (son début, puis la fin de chaque quart). En boucle à
-    // borne fixe, et non en cinq copies du même code, comme les deux autres boucles de la cellule plus bas : ces copies
-    // alourdissaient tout le programme (mesuré sur un Adreno 840 : les trois boucles font gagner 8 à 13 % du temps
-    // d'une image, à image identique ; une borne qui dépend d'un réglage, elle, coûte).
+    // Relief en cinq points le long de la cellule : son début, puis la fin de chaque quart (.y : son milieu). L'azimut y
+    // est linéaire en phi : la cellule est courte, et près du disque sa vitesse ne change presque pas. L'étendue lue : un
+    // quart de la cellule la plus longue qui puisse commencer ici, ou l'empreinte du pixel si elle est plus large.
+    // L'écart du rayon voisin est pris à phi égal : il est ramené à la largeur du faisceau, puis au rayon du disque
+    // (facteur 1 / (1 + vq²)). Brut, il exploserait pour un rayon presque radial, dans l'axe du trou noir, et y
+    // effacerait le relief : un point sombre au centre quand le disque passe devant.
     vec4 pq = pa + (pb - pa) * vec4(0.25, 0.5, 0.75, 1.0);
-    float s0 = 1.0, g0 = 0.0, q0 = 0.0;
-    vec4 sv = vec4(1.0), gv = vec4(0.0), qv = vec4(0.0);
-    for (int k = 0; k < 5; k++) {
-        int kq = max(k - 1, 0);
-        float pk = k == 0 ? pa : pq[kq], rk = k == 0 ? rA : rq[kq], xk = k == 0 ? xa : X[kq], zk = 0.0;
-        if (gSMax > 1.0) {
-            vec3 qk = cos(pk) * gEr + sin(pk) * gEt;
-            vec2 nk = rayAt(pk - cLo, u, v);
-            zk = reliefZ(rk, atan(qk.z, qk.x) / TAU, nk.y / nk.x, sin(pk), abs(ju + (pk - cLo) * jv));
-        }
-        // Vers le bord externe, le disque s'amincit (lame) au lieu de se diluer en pleine épaisseur.
-        vec3 Dk = reliefDensity(xk, zk, 1.0 - (1.0 - TAPER) * smoothstep(0.62 * uOuter, uOuter, rk));
-        if (k == 0) { g0 = Dk.x; q0 = Dk.y; s0 = Dk.z; }
-        else { gv[kq] = Dk.x; qv[kq] = Dk.y; sv[kq] = Dk.z; }
-    }
+    vec3 qm = cos(pm) * gEr + sin(pm) * gEt;
+    float thm = atan(qm.z, qm.x) / TAU, dth = -gNy / (TAU * (qm.x * qm.x + qm.z * qm.z));
+    vec2 nm = rayAt(pm - cLo, u, v);
+    float vq = nm.y / nm.x, kv = 1.0 / (1.0 + vq * vq), dphi = 0.25 * min(LF * sqrt(kv), gHmax);
+    float hwr = max(max(0.5 * abs(vq) * dphi, 0.25 * abs(ju + (pm - cLo) * jv) * rq.y * kv), 1.0e-5);    // en part du rayon
+    float keep = clamp(0.173275 / (hwr * ROWS0) - 0.25, 0.0, 1.0);
+    float lod = clamp(log2(max(abs(gNy) * dphi, abs(sin(pm)) * gDpsi) / TAU * REPS0 * 256.0), 0.0, 3.0);
+    vec4 mix4 = clamp(1.0 - abs(lod - vec4(0.0, 1.0, 2.0, 3.0)), 0.0, 1.0);
+    vec3 lr = (log2(vec3(rA, rq.y, rB)) - gMap.x) * gMap.y;
+    float s0 = reliefAt(lr.x, thm + dth * (pa - pm), mix4, keep);
+    vec4 sv = vec4(reliefAt(mix(lr.x, lr.y, 0.5), thm + dth * (pq.x - pm), mix4, keep), reliefAt(lr.y, thm, mix4, keep),
+                   reliefAt(mix(lr.y, lr.z, 0.5), thm + dth * (pq.z - pm), mix4, keep), reliefAt(lr.z, thm + dth * (pb - pm), mix4, keep));
+    // Vers le bord externe, le disque s'amincit (lame) au lieu de se diluer en pleine épaisseur.
+    float e0 = smoothstep(0.62 * uOuter, uOuter, rA);
+    vec4 ev = smoothstep(0.62 * uOuter, uOuter, rq);
+    s0 *= 1.0 - (1.0 - TAPER) * e0;
+    sv *= 1.0 - (1.0 - TAPER) * ev;
+    // Cellule vide : elle passe tout entière au-delà de l'épaisseur du gaz, d'un même côté du plan
+    float low = min(xa * xb, xa * xm) > 0.0 ? min(min(abs(xa), abs(xb)), abs(xm)) : 0.0;
+    if (low >= KS * max(max(s0, sv.x), max(sv.y, max(sv.z, sv.w)))) return;
+    // Hauteur en écarts-types locaux ; densité, et densité des couches externes
+    float x0 = xa / s0;
+    vec4 x = X / sv;
+    float g0 = max(exp(-0.5 * x0 * x0) - EK, 0.0) / s0, q0 = g0 * smoothstep(0.9, 1.7, abs(x0));
+    vec4 gv = max(exp(-0.5 * x * x) - EK, 0.0) / sv, qv = gv * smoothstep(0.9, 1.7, abs(x));
+    vec4 sm = 0.5 * (vec4(s0, sv.xyz) + sv);     // échelle au milieu de chaque quart
     float G, hf;
     if (shallow) {                               // densité et part des couches externes : Simpson sur cinq points
         float sE = g0 + gv.w + 4.0 * (gv.x + gv.z) + 2.0 * gv.y;
         hf = (q0 + qv.w + 4.0 * (qv.x + qv.z) + 2.0 * qv.y) / max(sE, 1.0e-9);
         G = (pb - pa) * sE * (1.0 / 12.0) * (1.0 / (1.0 - EK));
     } else {                                     // quart par quart, chacun avec l'échelle de son relief : une seule
-        vec4 ss = 0.5 * (vec4(s0, sv.xyz) + sv); // échelle, prise au milieu, oubliait le gaz gonflé vers les bouts
-        vec4 Xa = vec4(xa, X.xyz) / ss, Xb = X / ss, gq = vec4(0.0), hq = vec4(0.0);
-        for (int k = 0; k < 4; k++) {
-            vec2 mk = quarterMass(Xa[k], Xb[k]);
-            gq[k] = mk.x; hq[k] = mk.y;
-        }
-        gq /= ss;
-        float gs = gq.x + gq.y + gq.z + gq.w;
-        G = 0.25 * (pb - pa) * gs;
-        hf = dot(gq, hq) / max(gs, 1.0e-12);
+        // échelle, prise au milieu, oubliait le gaz gonflé vers les bouts
+        vec4 dens, out4;
+        steepMass(x0, x, dens, out4);
+        dens /= sm;
+        float sum = dens.x + dens.y + dens.z + dens.w;
+        G = 0.25 * (pb - pa) * sum;
+        hf = dot(dens, out4) / max(sum, 1.0e-12);
     }
     if (gW3 < 1.0) G *= mix(1.0, gW3, clamp((pb - gPhi3) / max(pb - pa, 1.0e-6), 0.0, 1.0));
     if (G <= 1.0e-5 * gSig) return;
-    vec2 m = rayAt(pm - cLo, u, v);
-    float vm = m.y / m.x;
-    float colm = sqrt(1.0 + vm * vm) * G * gIsig * (1.0 / NORM);
+    float colm = sqrt(1.0 + vq * vq) * G * gIsig * (1.0 / NORM);
     // Partie visible de la cellule : la lumière qui en sort vient surtout d'une épaisseur optique ~1 depuis son
     // entrée. Le gaz n'y est pas homogène : sa densité suit la hauteur, le bord externe l'éteint, et les couches
     // externes, poussiéreuses, arrêtent à masse égale plus de lumière que le cœur (opacités moyennes du motif :
     // gaz 1,98 (1 - 0,22 turbulence), poussière 17 x 0,24 = 4,08 par unité de poussière). La partie visible est
     // donc placée en épaisseur optique attendue (M : son cumul aux quarts de la cellule), et non en longueur.
     float kE = KAP * 1.98 * (1.0 - 0.22 * uTurb), kH = KAP * uDust * 4.08 - 0.6 * kE;
-    float d0 = (1.0 - smoothstep(0.62 * uOuter, uOuter, rA)) * (kE * g0 + kH * q0);
-    vec4 dv = (1.0 - smoothstep(0.62 * uOuter, uOuter, rq)) * (kE * gv + kH * qv);
+    float d0 = (1.0 - e0) * (kE * g0 + kH * q0);
+    vec4 dv = (1.0 - ev) * (kE * gv + kH * qv);
     float dE = 1.0e-4 * max(max(d0, max(max(dv.x, dv.y), max(dv.z, dv.w))), 1.0e-20);
     vec4 dA = max(vec4(d0, dv.xyz), dE), dB = max(dv, dE);
     vec4 M = 2.0 * logMean(dA, dB);                          // opacité de chaque quart
     float gE = 1.0e-4 * max(max(g0, max(max(gv.x, gv.y), max(gv.z, gv.w))), 1.0e-20);
     vec4 gm = logMean(max(vec4(g0, gv.xyz), gE), max(gv, gE));
     float mA = 2.0 * (gm.x + gm.y + gm.z + gm.w);
-    float tau0 = colm * (mA > 1.0e-6 ? (M.x + M.y + M.z + M.w) / mA : kE * edgeAvg(rA, rB, 0.0));
+    float tau0 = colm * (mA > 1.0e-6 ? (M.x + M.y + M.z + M.w) / mA : kE * edgeAvg(rA, rB, edgeOf(0.0)));
     M.y += M.x; M.z += M.y; M.w += M.z;
     M = M.w > 1.0e-6 ? M / M.w : vec4(0.25, 0.5, 0.75, 1.0);
     vec4 M0 = vec4(0.0, M.xyz), Mi = 1.0 / max(M - M0, 1.0e-6);
@@ -518,7 +424,9 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     float fv = tau0 < 0.05 ? 0.5 - tau0 / 12.0
              : (1.0 - (1.0 + tau0) * exp(-tau0)) / (tau0 * (1.0 - exp(-tau0)));
     vec3 fq = vec3(0.0);                                     // positions de 0,1 fv, 1,9 fv et fv
-    for (int k = 0; k < 3; k++) fq[k] = massPosL(M0, Mi, dA, dB, fv * (k == 0 ? 0.1 : k == 1 ? 1.9 : 1.0));
+    fq.x = 0.25 * dot(clamp((0.1 * fv - M0) * Mi, 0.0, 1.0), vec4(1.0));
+    fq.y = 0.25 * dot(clamp((1.9 * fv - M0) * Mi, 0.0, 1.0), vec4(1.0));
+    fq.z = massPosL(M0, Mi, dA, dB, fv);
     float ps = pa + (pb - pa) * fq.z, lv = (pb - pa) * (fq.y - fq.x) * (1.0 / 0.9);
     vec2 sp = rayAt(ps - cLo, u, v);
     float rc = 1.0 / sp.x;
@@ -527,7 +435,8 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     float fth = max(abs(sn) * gDpsi, fp * abs(vc) / rc * cLim);
     float g = sqrt(max(1.0 - 1.5 / rc, 0.06)) / max(1.0 - gSgn * 0.70711 * inversesqrt(rc) / rc * gLz, 0.25);
     float fc = (ps - pa) / max(pb - pa, 1.0e-9);
-    float xr = (xa + (xc.x + xc.y * fc) * fc) / sAt(s0, sv, fc);
+    float sAc = sAt(s0, sv, fc);
+    float xr = (xa + (xc.x + xc.y * fc) * fc) / sAc;
     // Le point lu glisse d'un pixel au suivant ; le motif doit être moyenné au moins sur ce glissement, sinon il est
     // lu trop rarement et se replie en pointillés (surtout à basse résolution, sous un angle rasant). Rayon voisin
     // dans le même plan : à phi égal il passe à l'écart ju + (ps - cLo) jv en u ; si la cellule est découpée à phi
@@ -541,7 +450,7 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
         dIn -= clamp(0.5 * lv / max(ps - pa, 1.0e-6), 0.0, 1.0) * sp.y * (ju + (pa - cLo) * jv) / ea.y;
     }
     dIn *= mix(1.0 / (1.0 + vc * vc), 1.0, gAnchorPhi);
-    float dPhiOut = abs(xr / sAt(s0, sv, fc) * sn * gNy * gDpsi * gIsig) * 0.5 * lv;
+    float dPhiOut = abs(xr / sAc * sn * gNy * gDpsi * gIsig) * 0.5 * lv;
     float frS = rc * rc * length(vec2(dIn, sp.y * dPhiOut));
     float fthS = abs(gNy) * dPhiOut;
     // La cellule est éclairée quart par quart, d'avant en arrière : chaque quart lit le motif en son milieu, avec sa
@@ -553,24 +462,70 @@ void diskCell(inout vec3 C, inout float T, float cLo, float cHi, float cLim, flo
     // verticales) ; le long de l'orbite, sur sa longueur sans dépasser la partie visible, à moitié pour une cellule
     // limitée par la grille, entièrement pour une cellule raccourcie.
     vec4 mq = gm / max(gm.x + gm.y + gm.z + gm.w, 1.0e-20);    // part de la masse de gaz de chaque quart
-    vec4 rQ = vec4(rA, rq.xyz);                                  // rayon au début de chaque quart
     float fthQ = length(vec2(0.5 * abs(gNy) * min(lv, 0.25 * (pb - pa)) * (0.5 + 0.5 * cLim), fthS));
-    float ge = pow(g, uDoppler), tOut = tprof(uOuter);           // communs aux quatre quarts
-    for (int k = 0; k < 4; k++) {
-        if (T < 0.004) break;                                   // plus rien ne passe (même seuil que la marche)
-        if (mq[k] < 1.0e-3) continue;                           // quart sans gaz
-        float fa = 0.25 * float(k), fb = fa + 0.25, fk = fa + 0.125;
-        float pk = pa + (pb - pa) * fk;
-        vec2 spk = rayAt(pk - cLo, u, v);
-        vec3 phk = cos(pk) * gEr + sin(pk) * gEt;
-        float sk = sAt(s0, sv, fk), xk = xa + (xc.x + xc.y * fk) * fk;
-        float dxk = abs((xa + (xc.x + xc.y * fb) * fb) / sAt(s0, sv, fb) - (xa + (xc.x + xc.y * fa) * fa) / sAt(s0, sv, fa));
-        float rvk = abs(rq[k] - rQ[k]);
-        vec4 s = shadeCell(1.0 / spk.x, atan(phk.z, phk.x) / TAU, fp, fth, sqrt(rvk * rvk + frS * frS), fthQ,
-                           xk / sk, dxk, colm * mq[k], smoothstep(0.9, 1.7, abs(xk) / sk), hf, rQ[k], rq[k], ge, tOut, gTurns, gSgn);
-        C += T * s.rgb;
-        T *= 1.0 - s.a;
+
+    // --- commun aux quatre quarts (étendue en rayon : le quart de la cellule ; niveaux de flou : pris en son milieu)
+    Cell c;
+    c.sgn = gSgn; c.php = gSgn * float(uint(gTurns * 0.012 + 0.5) * uTick) * INV32;
+    c.hwP = 0.5 * max(fp, 1.0e-5);
+    c.hw = max(0.5 * length(vec2(0.25 * (rB - rA), frS)), c.hwP);
+    float fthB = max(fthQ, fth), rm = rq.y;
+    // empreinte d'un point de l'écran : celle du pixel de la scène, à l'échelle de l'écran
+    float kOut = min(1.0, min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y));
+    float hwO = c.hwP * kOut, fthO = fth * kOut;
+    float dl = 2.0 * c.hw / (rm * 0.6931);                   // étendue du quart en log2(r)
+    c.lodBig = max(log2(max(max(fthB / TAU * 2.0, dl * 0.9) * 256.0, 1.0e-3)), 0.0);
+    float lodBigP = max(log2(max(max(fthO / TAU * 2.0, 2.0 * hwO / (rm * 0.6931) * 0.9) * 256.0, 1.0e-3)), 0.0);
+    c.laneR = vec2(-gSgn * 0.62 * dl, 0.225 * dl);
+    c.laneT = vec2(fthB / TAU * 2.0, 0.0);
+    c.lod0 = log2(max(fthB / TAU * 256.0, 1.0e-3));
+    float kFade = rm * 0.173275 / c.hw;                      // effacement d'une octave : kFade / rangées - 0,25
+    c.fadeA = clamp(kFade * vec3(0.2, 0.1, 0.05) - 0.25, 0.0, 1.0);
+    c.fadeB = clamp(kFade * vec2(0.025, 0.0125) - 0.25, 0.0, 1.0);
+    // Variance du motif que la cellule ôte au-delà de l'empreinte d'un point de l'écran, octave par octave (mêmes
+    // niveaux de flou et effacements que dans shadeQuarter, sans lecture ; une octave non lue a tout ôté). Canaux R
+    // et G ; B pour la dernière octave.
+    vec2 lost = vec2(0.0);
+    float lod0P = log2(max(fthO / TAU * 256.0, 1.0e-3)), kFadeP = rm * 0.173275 / hwO;
+    float iRows = 1.0 / ROWS0, amp = 1.0, fade = 0.0, fadeP = 0.0, l = 0.0, lP = 0.0;
+    for (int j = 0; j < OCTAVES; j++) {
+        fade = j < OCT ? clamp(kFade * iRows - 0.25, 0.0, 1.0) : 0.0;
+        fadeP = clamp(kFadeP * iRows - 0.25, 0.0, 1.0);
+        l = max(c.lod0 + LREPS[j], 0.0) + LODBIAS;
+        lP = max(lod0P + LREPS[j], 0.0) + LODBIAS;
+        lost += amp * amp * max(fadeP * fadeP * noiseKeep(lP).rg - fade * fade * noiseKeep(l).rg, 0.0);
+        amp *= 0.78;
+        iRows *= 0.5;
     }
+    lost *= NVAR.rg * (0.74 / (WSUM * WSUM));     // 0,74 : deux rangées d'anneaux mélangées, en moyenne
+    float lostFine = max(fadeP * fadeP * noiseKeep(lP).b - fade * fade * noiseKeep(l).b, 0.0) * (NVAR.b * 0.74);
+    float lostB = NVAR.r * max(noiseKeep(lodBigP).r - noiseKeep(c.lodBig).r, 0.0);
+    c.wFil = ssWiden(0.42, 0.68, lost.g);
+    c.wCl = ssWiden(0.36, 0.66, 0.49 * lost.r + 0.09 * lostB);
+    c.wDust = ssWiden(0.05, 0.45, lost.r).x;
+    c.spark = ssWiden(0.80, 0.97, lostFine).y;
+#if OCT < 5
+    c.spark = ssMoments(0.80, 0.97, vec4(c.spark), NMEAN.b).y;
+#endif
+    c.ke = uOuter * 0.34 * uTurb;
+    c.edge = edgeOf(c.ke * c.ke * lostB);
+    c.ge = pow(g, uDoppler);
+    c.tOut = tprof(uOuter);
+    c.kT = 1.0 / (1.0 - c.tOut);
+    c.hf = hf;
+
+    // --- chaque quart : rayon, azimut et hauteur en son milieu
+    const vec4 F = vec4(0.125, 0.375, 0.625, 0.875);
+    vec4 pk = pa + (pb - pa) * F, dk = pk - cLo;
+    float au = u * (gK * u - 1.0), bu = v * (2.0 * gK * u - 1.0);
+    vec4 rk = 1.0 / (u + dk * (v + dk * (0.5 * au + dk * bu * (1.0 / 6.0))));        // rayAt aux quatre points
+    vec4 tk = thm + dth * (pk - pm), xk = (xa + (xc.x + xc.y * F) * F) / sm;
+    vec4 dx = abs(x - vec4(x0, x.xyz)), halo = smoothstep(0.9, 1.7, abs(xk)), cm = colm * mq;
+    // Quatre appels, et non une boucle : mesuré sur un Adreno 840, la boucle prenait 3 % de temps en plus.
+    if (T >= 0.004 && mq.x >= 1.0e-3) shadeQuarter(C, T, c, rk.x, rA, rq.x, tk.x, xk.x, dx.x, halo.x, cm.x);
+    if (T >= 0.004 && mq.y >= 1.0e-3) shadeQuarter(C, T, c, rk.y, rq.x, rq.y, tk.y, xk.y, dx.y, halo.y, cm.y);
+    if (T >= 0.004 && mq.z >= 1.0e-3) shadeQuarter(C, T, c, rk.z, rq.y, rq.z, tk.z, xk.z, dx.z, halo.z, cm.z);
+    if (T >= 0.004 && mq.w >= 1.0e-3) shadeQuarter(C, T, c, rk.w, rq.z, rq.w, tk.w, xk.w, dx.w, halo.w, cm.w);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -618,8 +573,8 @@ void main() {
     // Rayon franc : uSheets cellules. Rayon rasant ou plongeant : des cellules courtes, jusqu'à l'opacité.
     float hmax = PI / float(uSteps);
     gHmax = hmax;
-    gSMax = exp(RLF * uTurb * RCL);
-    float Sk = KS * sig * gSMax;
+    gMap = vec2(mapLo(), 1.0 / (mapHi() - mapLo()));
+    float Sk = KS * sig * exp(RLF * uTurb * RCL);   // la traversée va jusqu'à KS écarts-types, gonflés au plus
     float del = An > Sk ? asin(Sk / An) : HALF_PI;  // demi-largeur angulaire d'une traversée
     float wS = min(2.0 * del / float(uSheets), hmax);
     // Ancrage des cellules. Tant que la traversée tient en uSheets cellules, elles la partagent en parts
@@ -651,7 +606,14 @@ void main() {
     vec3 C = vec3(0.0);
     float T = 0.0;
 #ifndef NO_JETS
-    vec3 tCross = vec3(0.0);                          // transmission derrière chaque traversée (pour les jets)
+    // Jets : la lumière reçue avant la première traversée du disque (x), puis entre deux traversées (y, z, w), chacune à
+    // travers ce que les précédentes laissent passer.
+#ifdef DEFERRED_SKY
+    vec4 jets = texelFetch(uJetLight, ivec2(gl_FragCoord.xy), 0);
+#else
+    vec4 jets = jetLight(er, et, u, v, An, phin, bImp, s0 < BIG ? c0 : BIG);
+#endif
+    float Cj = jets.x;
 #endif
     bool escaped = false;
     float phiEsc = 0.0, fpSky = pix;
@@ -669,7 +631,7 @@ void main() {
         vec3 Cp = vec3(0.0);
         float Tp = 1.0;
 #ifndef NO_JETS
-        int nX = 0;
+        vec3 behind = jets.yzw;                       // x : lumière des jets derrière la traversée en cours
 #endif
         escaped = false;
 
@@ -692,8 +654,8 @@ void main() {
                 gAnchorPhi = nextAnchor;
                 if (cHi > pEnd - 1.0e-4 * wk) {
 #ifndef NO_JETS
-                    tCross += (wt * (Tp < 0.004 ? 0.0 : Tp)) * vec3(nX == 0 ? 1.0 : 0.0, nX == 1 ? 1.0 : 0.0, nX >= 2 ? 1.0 : 0.0);
-                    nX++;
+                    Cj += wt * Tp * behind.x;
+                    behind = behind.yzz;
 #endif
                     if (cam && merged) mc = 2; else { mc++; cen += PI; }
                     sNext = mc > 1 ? BIG : cen - del;
@@ -736,44 +698,7 @@ void main() {
     }
 
 #ifndef NO_JETS
-    // Jets : le rayon est retracé à part, sans le disque, et seuls les pas qui passent près de l'axe calculent leur
-    // lumière (jetReach). Dans la boucle principale, les jets la ralentissaient de 8 à 11 %, et encore de 7 % une fois
-    // éteints, leur code restant présent (mesuré sur un Adreno 840, en Moyenne). Leur lumière est nulle dans
-    // l'épaisseur du disque : entre deux traversées, elle passe la transmission laissée par les précédentes (tCross,
-    // pondérée comme les deux découpes), qui change de valeur au milieu de chaque traversée. Le pas est hmax, pris
-    // depuis la caméra, et non celui de la boucle principale, calé sur les cellules : la lumière des jets change à
-    // peine (mesuré sur 7 vues : au plus 20 niveaux sur 255, et plus de 2 niveaux sur 0,1 % des pixels au plus).
-    if (uJets > 0.0) {
-        float uj = u0, vj = v0, pp = 0.0;
-        vec3 pj = vCam, Cj = vec3(0.0);
-        float x0 = s0 < BIG ? c0 : BIG;                // milieu de la première traversée
-        for (int i = 0; i < 128; i++) {
-            float h = hmax, hh = 0.5 * h;
-            float a1 = uj * (K * uj - 1.0);
-            float u2 = uj + hh * vj, v2 = vj + hh * a1;
-            float a2 = u2 * (K * u2 - 1.0);
-            float u3 = uj + hh * v2, v3 = vj + hh * a2;
-            float a3 = u3 * (K * u3 - 1.0);
-            float u4 = uj + h * v3, v4 = vj + h * a3;
-            float a4 = u4 * (K * u4 - 1.0);
-            float h6 = h / 6.0;
-            float un = uj + h6 * (vj + 2.0 * (v2 + v3) + v4);
-            float vn = vj + h6 * (a1 + 2.0 * (a2 + a3) + a4);
-            float Tj = pp < x0 ? 1.0 : pp < x0 + PI ? tCross.x : pp < x0 + TAU ? tCross.y : tCross.z;
-            if (un <= 0.0) {                          // le rayon repart à l'infini
-                float pe = pp + h * uj / (uj - un);
-                if (jetReach(pp, pe, uj)) Cj += Tj * jetSegment(pj, pj + (cos(pe) * er + sin(pe) * et) * 80.0);
-                break;
-            }
-            if (un >= 1.0) break;                     // englouti par l'horizon
-            float pn = pp + h;
-            vec3 qn = (cos(pn) * er + sin(pn) * et) / un;
-            if (jetReach(pp, pn, max(uj, un))) Cj += Tj * jetSegment(pj, qn);
-            pj = qn; pp = pn; uj = un; vj = vn;
-            if (pp > MAX_SWEEP) break;
-        }
-        C += Cj;
-    }
+    C += uJetCol * Cj;
 #endif
 
     // Anneau de photons : la lumière qui a fait le tour du trou noir. Trop fin pour être tracé rayon par
@@ -791,25 +716,18 @@ void main() {
         }
     }
 
-    float Ts = 0.0;
-    vec3 sky = vec3(0.0);
-    vec4 lens = vec4(0.0, 0.0, 1.0e4, 0.0);        // rayon arrêté ou englouti : pas de ciel, poids nul
+#ifdef DEFERRED_SKY
+    fragLens = vec4(0.0, 0.0, 1.0e4, 0.0);           // rayon arrêté ou englouti : pas de ciel, poids nul
     if (escaped) {
-        vec3 dinf = cos(phiEsc) * er + sin(phiEsc) * et;
-        // Étoiles à la taille d'un point de l'écran ; plus petites qu'un pixel de la scène, elles sont
-        // élargies à celui-ci, à énergie égale (sans cibles flottantes, c'est le ciel affiché).
-        float pixOut = pix * min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y);
-        sky = T * skyColor(dinf, fpSky, pixOut);
-        Ts = T;
         float turn = phiEsc - (PI - atan(sinA, cosA));    // le pixel regarde à π − A de er, le rayon part à phiEsc
         float hi = unpackHalf2x16(packHalf2x16(vec2(turn, 0.0))).x;
-        lens = vec4(hi, turn - hi, fpSky / pix, T);
+        fragLens = vec4(hi, turn - hi, fpSky / pix, T);
     }
-#ifdef DEFERRED_SKY
-    fragColor = vec4(encodeHDR(C + sky), Ts);
-    fragLens = lens;
-    fragSky = vec4(sky, 0.0);
+    fragColor = vec4(encodeHDR(C), escaped ? T : 0.0);
 #else
-    fragColor = vec4(encodeHDR(C + sky), 1.0);
+    // Étoiles à la taille d'un point de l'écran ; plus petites qu'un pixel de la scène, elles sont élargies à celui-ci,
+    // à énergie égale.
+    if (escaped) C += T * skyColor(cos(phiEsc) * er + sin(phiEsc) * et, fpSky, pix * min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y));
+    fragColor = vec4(encodeHDR(C), 1.0);
 #endif
 }

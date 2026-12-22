@@ -1,5 +1,5 @@
-// Ciel : fond, Voie lactée, nébuleuses et étoiles. Inclus par scene.frag (ciel vu par la scène, pour le halo,
-// et ciel affiché sans cibles flottantes) et par composite.frag (ciel affiché, à la résolution de l'écran).
+// Ciel : fond, Voie lactée, nébuleuses et étoiles. Inclus par composite.frag (ciel affiché, à la finesse de l'écran), par
+// glow.frag (ciel qui nourrit le halo, à la finesse de la scène) et, sans cibles flottantes, par scene.frag.
 uniform sampler2D uNoise;    // bruit répétable : R amas doux, G filaments, B grain fin
 uniform sampler2D uSky;      // Voie lactée, projection équirectangulaire
 uniform float uSkyW;         // largeur de la texture du ciel (px)
@@ -65,3 +65,28 @@ vec3 skyColor(vec3 dir, float fp, float pix) {
     if (uStars > 0.0) col += starField(dir, fp, pix) * uStars;
     return col;
 }
+
+#ifdef DEFERRED_SKY
+in vec2 vQ;                         // caméra (scene.vert)
+flat in vec3 vCam, vFw, vRt, vUp;
+flat in float vPix;
+
+// Ciel derrière un point de l'image. La direction où part le rayon : celle du point, recalculée exactement, tournée dans
+// son plan orbital de l'angle turn dû à la lentille.
+//   foot         : empreinte du point sur le ciel, rapportée à la taille d'un pixel de la scène
+//   kFoot, kStar : échelles, en pixels de la scène, de cette empreinte et de la taille des étoiles
+vec3 lensedSky(float turn, float foot, float kFoot, float kStar) {
+    vec3 rd = vFw + vRt * vQ.x + vUp * vQ.y;
+    float rl = length(rd);
+    vec3 d = rd / rl;
+    float cz = length(vFw) / rl;
+    float pix = vPix * cz * sqrt(cz);
+    vec3 er = normalize(vCam);
+    float cosA = -dot(d, er);
+    vec3 tv = d + cosA * er;
+    float sinA = length(tv);
+    if (sinA <= 1.0e-5) return vec3(0.0);
+    float ph = PI - atan(sinA, cosA) + turn;
+    return skyColor(cos(ph) * er + sin(ph) * (tv / sinA), foot * kFoot * pix, kStar * pix);
+}
+#endif
