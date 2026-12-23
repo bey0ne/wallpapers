@@ -21,6 +21,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -42,6 +44,13 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private static final float[] AUTO_SCALE = {0.42f, 0.50f, 0.62f, 0.75f};
     /** Qualité automatique : part de la puissance maximale de la puce graphique laissée au fond d'écran. */
     private static final float GPU_SHARE = 0.30f;
+    /**
+     * Les moteurs de rendu de l'app (l'aperçu, le fond d'écran de chaque écran) se partagent la puce. Pendant que l'un la mesure
+     * (verrou d'écriture), les autres attendent sans rien dessiner (verrou de lecture à chaque image), puis lisent son résultat.
+     * Relancés ensemble après une mise à jour, l'app et le fond d'écran la mesuraient en même temps et se ralentissaient. Relevé
+     * sur un Adreno 840 : 8,8 ms au niveau 1, puis 5,1 au niveau 2, pourtant plus fin, une fois l'autre mesure finie.
+     */
+    private static final ReentrantReadWriteLock CHIP = new ReentrantReadWriteLock();
 
     private static final class Program {
         int id;
@@ -118,6 +127,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private int calibHeat;                      // état thermique d'Android pendant la mesure (0 : frais)
     private boolean recheck;                    // refaire la mesure : téléphone plus frais (watchHeat), ou au calme (again)
     private int tries;                          // mesures refaites au frais sans gagner de niveau
+    private int seen = -1;                      // mesure gardée, telle que ce moteur l'a lue ou écrite (voir saveCalibration)
     private long drawAt, calmAt, againAt;       // image précédente ; depuis quand l'image tourne sans coupure ; prochaine mesure
     private int shownLevel = -1, shownWhy = -1;  // état d'Auto annoncé dans l'app (voir showAuto)
 
@@ -724,6 +734,10 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
 
         int q = lowPower ? 1 : quality;
         boolean measure = frame % 24 == 0;
+        if (q <= 0 && capLevel >= 0 && again()) recheck = true;
+        boolean gauge = q <= 0 && (capLevel < 0 || capFps != fps || recheck);       // qualité automatique : la puce est mesurée
+        Lock chip = gauge ? CHIP.writeLock() : CHIP.readLock();
+        chip.lock();
         try {
             Capture cap = pendingCapture;
             if (cap != null) {
@@ -731,25 +745,25 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 takeCapture(cap);
                 measure = false;
             }
-            if (q <= 0 && capLevel >= 0 && again()) recheck = true;
-            if (q <= 0 && (capLevel < 0 || capFps != fps || recheck)) {     // qualité automatique : la puce est mesurée
+            if (gauge) {
                 capFps = fps;
                 // niveau + 10 × état thermique pendant la mesure + 100 × mesures refaites sans gain ; -1 : pas encore mesurée
                 int saved = loadCalibration(), known = saved < 0 ? -1 : saved % 10;
                 tries = saved < 0 ? 0 : saved / 100;
                 calibHeat = saved < 0 ? 0 : saved / 10 % 10;
-                if (saved < 0 || recheck) {
+                if (saved < 0 || recheck && saved == seen) {        // sinon, un autre moteur vient de la faire : son résultat sert
                     // Chaud, le téléphone peut brider sa puce (mesuré : Adreno 840 plafonné à 461 MHz au lieu de
                     // 1 300) et la mesure la sous-estime. Elle est donc refaite dès qu'il est plus frais (watchHeat),
                     // et la meilleure est gardée : une puce ne paraît jamais plus rapide qu'elle n'est.
                     calibHeat = thermalStatus();
-                    int lvl = calibrate(pr, full, vx, vy, vw, vh, calibHeat, known);
+                    int lvl = calibrate(pr, calibHeat, known);
                     if (lvl > known) tries = 0;
                     else if (calibHeat == 0) tries++;
                     known = lvl;
                     saveCalibration(known, calibHeat, tries);
                 }
                 capLevel = known;
+                seen = known + 10 * calibHeat + 100 * tries;
                 recheck = false;
                 againAt = System.nanoTime() + (tries == 0 ? 60 : 600) * 1_000_000_000L;
                 lateCap = AUTO_SCALE.length - 1;
@@ -807,6 +821,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             downT = new Target[0];
             upT = new Target[0];
             Log.e(TAG, "rendu impossible", e);
+        } finally {
+            chip.unlock();
         }
     }
 
@@ -842,7 +858,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
      * (refaite si le téléphone était chaud, voir onDrawFrame, ou si elle est basse, voir again). heat : état thermique
      * d'Android, pour le journal ; known : le niveau déjà tenu (-1 : aucun), seuls ceux au-dessus sont mesurés.
      */
-    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh, int heat, int known) {
+    private int calibrate(HashMap<String, float[]> pr, int heat, int known) {
         // Les programmes de tous les niveaux, avant la mesure : compilé en plein milieu (0,1 s), celui d'un niveau laissait
         // la puce au repos, sa fréquence retombait, et ce niveau paraissait trois fois trop lent.
         for (float s : AUTO_SCALE) sceneFor(pr, (int) QUALITY[qualityIndex(s)][2]);
@@ -855,7 +871,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         // courtes, quatre images tiennent dans un seul palier, et la mesure s'arrêtait à 1 000 MHz sur 1 300.
         float best = Float.MAX_VALUE;
         for (long now = start, gain = start; now - gain < 120_000_000L && now - start < 1_500_000_000L; ) {
-            float t = timedFrame(pr, 2, full, vx, vy, vw, vh);
+            float t = timedFrame(pr, 2);
             log.append(' ').append(Math.round(t * 10f) / 10f);
             now = System.nanoTime();
             if (t < best * 0.97f) {
@@ -866,7 +882,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         log.append(" ms ;");
         for (int level = known + 1; level <= top; level++) {
             float b = Float.MAX_VALUE;
-            for (int i = 0; i < 5; i++) b = Math.min(b, timedFrame(pr, level, full, vx, vy, vw, vh));
+            for (int i = 0; i < 5; i++) b = Math.min(b, timedFrame(pr, level));
             log.append(' ').append(level).append(" : ").append(Math.round(b * 10f) / 10f).append(" ms,");
             if (b > target) break;
             chosen = level;
@@ -878,13 +894,16 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         return chosen;
     }
 
-    /** Une image complète à ce niveau, chronométrée jusqu'à sa fin. */
-    private float timedFrame(HashMap<String, float[]> pr, int level, boolean full, int vx, int vy, int vw, int vh) {
+    /**
+     * Une image complète à ce niveau, chronométrée jusqu'à sa fin. Toujours en plein écran, même dans l'app, dont l'aperçu n'en
+     * occupe qu'une partie : le fond d'écran lit la même mesure, et sa dernière passe (le ciel, le grain) coûte bien plus.
+     */
+    private float timedFrame(HashMap<String, float[]> pr, int level) {
         float scale = AUTO_SCALE[level] * Math.min(1f, 1080f / Math.min(outW, outH));
         int sw = Math.max(16, Math.round(outW * scale)), sh = Math.max(16, Math.round(outH * scale));
         GLES30.glFinish();
         long t0 = System.nanoTime();
-        pipeline(pr, QUALITY[qualityIndex(AUTO_SCALE[level])], sw, sh, vx, vy, vw, vh);
+        pipeline(pr, QUALITY[qualityIndex(AUTO_SCALE[level])], sw, sh, 0, 0, outW, outH);
         GLES30.glFinish();
         return (System.nanoTime() - t0) * 1e-6f;
     }

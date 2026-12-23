@@ -125,6 +125,8 @@ prévient et ne publie rien.
   gain. La meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
   Android prévoit que le téléphone va chauffer (API thermique), ou quand des images dépassent
   l'intervalle entier entre deux images. La mesure est refaite à chaque mise à jour de l'app.
+  L'aperçu de l'app et le fond d'écran ne mesurent jamais en même temps, ils se gêneraient : l'un mesure,
+  toujours en plein écran, et les autres lisent son résultat.
 - **Léger pour la puce** : ce qui vaut pour toute l'image n'est calculé qu'une fois par image (le relief du
   disque, dans une petite carte, et la place de chaque rangée d'anneaux) ; les jets et le ciel ont leur
   propre passe. Le programme de la scène reste ainsi court : mesuré sur un Adreno 840, un programme trop

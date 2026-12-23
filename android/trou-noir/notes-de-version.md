@@ -1,6 +1,8 @@
-Les anneaux du disque sont de nouveau continus.
+La qualité automatique se règle mieux juste après une mise à jour.
 
-- **Plus de pointillés.** De près, les anneaux brillants se cassaient en petites perles, surtout quand l'app calcule l'image en moins de points que l'écran. Les lignes fines restent maintenant continues.
-- **Qualité automatique plus juste.** L'app mesurait la puce du téléphone une seule fois, juste après l'installation. Si autre chose l'occupait à ce moment-là, l'image restait grossière jusqu'à la mise à jour suivante. La mesure est maintenant refaite au calme, et la meilleure est gardée.
+- **Une seule mesure à la fois.** Après une mise à jour, l'app et le fond d'écran mesuraient la puce du téléphone au même moment. Ils se gênaient, et la qualité choisie pouvait être trop basse pendant une minute. Maintenant, l'un mesure et l'autre reprend son résultat.
+- **Une mesure plus juste dans l'app.** Elle se faisait sur le petit aperçu, et pouvait choisir une qualité trop élevée pour le fond d'écran. Elle se fait maintenant toujours en plein écran.
 
-**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.9.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Si l'écran devient noir juste après, ouvrez Trou Noir et touchez Appliquer. Android 8.0 ou plus récent.
+L'image, à qualité égale, est la même que dans la 3.9.
+
+**Installation** : l'app propose elle-même cette mise à jour (Options → Mises à jour). Sinon, télécharger `TrouNoir-3.10.apk` ci-dessous et l'ouvrir sur le téléphone. Elle remplace la version précédente en gardant les réglages et les créations. Si l'écran devient noir juste après, ouvrez Trou Noir et touchez Appliquer. Android 8.0 ou plus récent.
