@@ -79,6 +79,7 @@ public class BlackHoleWallpaperService extends WallpaperService {
             view.setPreserveEGLContextOnPause(true);
             view.setRenderer(renderer);
             renderer.afterSwap = view::queueEvent;
+            renderer.remeasure = true;
             view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
             pacer = new FramePacer(view);
             sensors = new PhoneSensors(c, this);

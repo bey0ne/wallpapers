@@ -99,7 +99,9 @@ prévient et ne publie rien.
   qui le garde juste sous tous les angles, jusqu'à la vue pile par la tranche.
   Une cellule longue (vue rasante) lit ses textures adoucies sur toute sa longueur ; le détail
   ainsi perdu est suivi, et l'éclat des filaments, des amas et de la poussière y est pris en
-  moyenne sur le motif net : la bande reste uniforme, sans taches sombres.
+  moyenne sur le motif net : la bande reste uniforme, sans taches sombres. Les couloirs de
+  poussière, presque tout ou rien, sont lus sur deux points de la scène, avec leur variance : les
+  lignes fines restent continues, même quand l'image est calculée en petit.
 - **Gaz en relief** : le gaz dense gonfle, l'épaisseur du disque suit ses amas, et il est assez
   opaque pour cacher ce qui passe derrière : il forme des nuages. La lumière sort de la profondeur
   où le gaz devient opaque, et ses motifs changent avec la hauteur dans le disque. Le réglage
@@ -114,11 +116,13 @@ prévient et ne publie rien.
   celle d'un point de la scène agrandi.
 - **Qualité automatique** : une puce de téléphone règle sa fréquence sur sa charge, et un fond
   d'écran léger la laisse au ralenti : chronométrer l'image à ce moment-là la ferait croire lente.
-  L'app mesure donc une fois ce que la puce tient à pleine vitesse : une courte rafale d'images
+  L'app mesure donc ce que la puce tient à pleine vitesse : une courte rafale d'images
   jusqu'à ce que leur durée cesse de baisser (la fréquence est montée), puis chaque niveau, jusqu'à
   Haute. Elle garde le plus fin dont l'image prend au plus 30 % du temps entre deux images. Un
   téléphone chaud peut brider sa puce et fausser la mesure : elle est alors refaite dès que l'état
-  thermique d'Android baisse, et la meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
+  thermique d'Android baisse. Une mise à jour en cours ou une autre app la faussent aussi : sous
+  Haute, elle est refaite au calme, une minute au moins après la précédente, trois fois au plus sans
+  gain. La meilleure est gardée. Ensuite, Auto baisse d'un ou deux crans quand
   Android prévoit que le téléphone va chauffer (API thermique), ou quand des images dépassent
   l'intervalle entier entre deux images. La mesure est refaite à chaque mise à jour de l'app.
 - **Léger pour la puce** : ce qui vaut pour toute l'image n'est calculé qu'une fois par image (le relief du

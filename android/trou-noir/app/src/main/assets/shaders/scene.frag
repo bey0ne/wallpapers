@@ -18,7 +18,7 @@ uniform vec3 uC1, uC2, uC3, uJetCol;
 uniform int uSteps;          // pas d'intégration par demi-tour
 uniform int uSheets;         // cellules par traversée franche du disque : 1 (éco) ou 3
 uniform sampler2D uRelief;   // carte du relief du gaz (relief.frag)
-uniform sampler2D uLanes;    // masque net des couloirs de poussière (tools/gen-lanes.js)
+uniform sampler2D uLanes;    // couloirs de poussière : masque net m (tools/gen-lanes.js), et m (1 - m)
 
 in vec2 vQ;
 flat in vec3 vCam, vFw, vRt, vUp;
@@ -222,9 +222,9 @@ struct Cell {
     float th, dth;              // azimut de son milieu, en tours ; sa variation par radian de phi
     float s0; vec4 sv;          // relief du gaz à son début, puis à la fin de chaque quart
     // commun aux quatre quarts (fin de cellShade)
-    float hw, dl;               // demi-étendue en rayon sur laquelle un quart est moyenné ; cette étendue, en log2(r)
+    float hw;                   // demi-étendue en rayon sur laquelle un quart est moyenné
     float lod0, lodBig;         // niveaux de flou : anneaux (pour une répétition autour du disque), grandes structures
-    float laneT;                // étendue d'un quart le long de l'orbite, dans le masque des couloirs
+    vec3 lane;                  // masque des couloirs : étendue lue en rayon, le long de l'orbite ; part qui revient au pixel
     vec3 fadeA; vec2 fadeB;     // effacement de chaque octave trop fine pour cette étendue
     vec4 wFil; vec2 wCl;        // élargissement des seuils : filaments, amas…
     float wDust, spark;         // … poussière ; étincelles (ou leur éclat moyen, sans la dernière octave)
@@ -260,7 +260,13 @@ void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float
     // couloirs (stries verticales). Le masque net est précalculé, et lu en moyenne sur l'étendue du quart : en rayon
     // sur toute sa longueur, le long de l'orbite sur sa largeur seulement (filtrage anisotrope ; un flou rond
     // élargirait les couloirs en travers et assombrirait le disque). Texture : u = suv.x, v = (suv.y - 0,75) / 4.
-    float lane = textureGrad(uLanes, vec2(suv.x, (suv.y - 0.75) * 0.25), c.dl * vec2(-gSgn * 0.62, 0.225), vec2(c.laneT, 0.0)).r;
+    // Hors des couloirs le gaz brille, dedans la poussière le cache : la lumière d'un masque moyen n'est pas la moyenne des
+    // deux. Le second canal, moyenne de m (1 - m), donne la variance de m dans l'étendue lue ; la part due au pixel, où
+    // les deux se voient côte à côte, est éclairée en deux valeurs de même moyenne et de même variance (exact pour un
+    // masque tout ou rien). Le long du rayon, gaz et poussière se mêlent : la moyenne y convient.
+    vec2 lm = textureGrad(uLanes, vec2(suv.x, (suv.y - 0.75) * 0.25), c.lane.x * vec2(-gSgn * 0.62, 0.225), vec2(c.lane.y, 0.0)).rg;
+    float ls = sqrt(max(c.lane.z * (1.0 - lm.y / max(lm.x * (1.0 - lm.x), 1.0e-4)), 0.0));
+    vec2 lane = lm.x * (1.0 - ls) + vec2(0.0, ls), lw = vec2(1.0 - lm.x, lm.x);      // sans et avec poussière ; leurs parts
 
     // --- anneaux en rotation différentielle : de plus en plus fins et étirés le long des orbites
     // (les couches externes, diffuses, se passent des octaves fines)
@@ -311,14 +317,16 @@ void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float
     vec3 S = ramp(qm + uTurb * 0.30 * (filW - 0.45)) * (inten * (GD / density) * uDisk * 4.0);
 
     // --- transfert : gaz émetteur et poussière (dans les couches externes) mélangés dans la cellule
-    float gas = 1.98 * density, dust = uDust * 17.0 * lane * ssMoments(0.05, 0.45, vec4(c.wDust), soft).x;
-    float tau = KAP * edge * colm * (gas * (1.0 - 0.6 * hf) + dust * hf);
-    float alpha = 1.0 - exp(-tau);
+    float gas = 1.98 * density;
+    vec2 dust = uDust * 17.0 * lane * ssMoments(0.05, 0.45, vec4(c.wDust), soft).x;
+    vec2 tau = KAP * edge * colm * (gas * (1.0 - 0.6 * hf) + dust * hf);
+    vec2 al = lw * (1.0 - exp(-tau));
+    float alpha = al.x + al.y;
     // La lumière qui sort : la part de l'opacité due au gaz émetteur (le reste est de la poussière) et
     // l'assombrissement des couches externes, pris au point lu.
-    float gasM = gas * (1.0 - 0.6 * halo), dustM = dust * halo;
-    float sq = (1.0 - 0.15 * halo) * (1.0 - 0.8 * uDust * lane * (1.0 - halo));
-    vec3 emit = S * (alpha * sq * gasM / max(gasM + dustM, 1.0e-6));
+    float gasM = gas * (1.0 - 0.6 * halo);
+    vec2 sq = (1.0 - 0.15 * halo) * (1.0 - 0.8 * uDust * lane * (1.0 - halo));
+    vec3 emit = S * dot(al, sq * gasM / max(gasM + dust * halo, 1.0e-6));
 
     // --- étincelles : débris brillants entraînés par le disque, près du plan ; sans la dernière octave, qui les porte,
     // il n'en reste que l'éclat moyen
@@ -583,9 +591,13 @@ void cellShade(inout vec3 C, inout float T, Cell c, float cLo, float cLim, float
         // empreinte d'un point de l'écran : celle du pixel de la scène, à l'échelle de l'écran
         float kOut = min(1.0, min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y));
         float hwO = hwP * kOut, fthO = fth * kOut;
-        c.dl = 2.0 * c.hw * um / 0.6931;                   // étendue du quart en log2(r)
-        c.laneT = fthB / TAU * 2.0;
-        c.lodBig = max(log2(max(max(c.laneT, c.dl * 0.9) * 256.0, 1.0e-3)), 0.0);
+        // Couloirs de poussière : le motif le plus tranché du disque. Lue sur un seul pixel de la scène, une ligne de cette
+        // largeur tombait tantôt dans un pixel, tantôt à cheval sur deux, et se cassait en perles, d'autant plus visibles que
+        // la scène est agrandie jusqu'à l'écran. Lue sur deux pixels, elle reste continue ; un et demi suffit en Ultra, où un
+        // pixel de la scène est un point de l'écran.
+        float frP = max(frS, 2.0 * hwP), frQ = 0.25 * (rq.w - rA);
+        c.lane = vec3(length(vec2((2.1 - 0.6 * kOut) * frP, frQ)) * um / 0.6931, fthB / TAU * 2.0, frP * frP / (frP * frP + frQ * frQ));
+        c.lodBig = max(log2(max(max(c.lane.y, 2.0 * c.hw * um / 0.6931 * 0.9) * 256.0, 1.0e-3)), 0.0);
         float lodBigP = max(log2(max(max(fthO / TAU * 2.0, 2.0 * hwO * um / 0.6931 * 0.9) * 256.0, 1.0e-3)), 0.0);
         c.lod0 = log2(max(fthB / TAU * 256.0, 1.0e-3));
         float kFade = 0.173275 / (c.hw * um);                    // effacement d'une octave : kFade / rangées - 0,25

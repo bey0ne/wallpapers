@@ -85,6 +85,8 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     volatile int statW, statH;
     volatile float statMs;
     volatile boolean statFloat;
+    /** Refaire au calme une mesure d'Auto trop basse (voir again) : pour le fond d'écran, pas pour l'aperçu, qu'elle figerait. */
+    volatile boolean remeasure;
     /** Lance une tâche sur le fil OpenGL juste après l'envoi de l'image en cours : GLSurfaceView.queueEvent. */
     volatile java.util.concurrent.Executor afterSwap;
     private volatile Capture pendingCapture;
@@ -114,7 +116,9 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
     private long heatAt;
     private float heatLast = Float.NaN;
     private int calibHeat;                      // état thermique d'Android pendant la mesure (0 : frais)
-    private boolean recheck;                    // le téléphone est plus frais que pendant la mesure : la refaire
+    private boolean recheck;                    // refaire la mesure : téléphone plus frais (watchHeat), ou au calme (again)
+    private int tries;                          // mesures refaites au frais sans gagner de niveau
+    private long drawAt, calmAt, againAt;       // image précédente ; depuis quand l'image tourne sans coupure ; prochaine mesure
     private int shownLevel = -1, shownWhy = -1;  // état d'Auto annoncé dans l'app (voir showAuto)
 
     private final HashMap<String, float[]> computed = new HashMap<>();
@@ -312,7 +316,10 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         return tex;
     }
 
-    /** Masque net des couloirs de poussière (tools/gen-lanes.js), un octet par texel ; répété en x seulement. */
+    /**
+     * Masque net m des couloirs de poussière (tools/gen-lanes.js), répété en x seulement. Deux octets par texel : m, puis
+     * m (1 - m), dont la moyenne donne aux niveaux de flou la variance de m (voir shadeQuarter dans scene.frag).
+     */
     private int loadLanes() throws IOException {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inScaled = false;
@@ -327,12 +334,15 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         int[] px = new int[w * h];
         b.getPixels(px, 0, w, 0, 0, w, h);
         b.recycle();
-        ByteBuffer buf = ByteBuffer.allocateDirect(w * h);
-        for (int p : px) buf.put((byte) (p >> 16));                 // gris : le canal rouge suffit
+        ByteBuffer buf = ByteBuffer.allocateDirect(2 * w * h);
+        for (int p : px) {
+            int m = (p >> 16) & 255;                                // gris : le canal rouge suffit
+            buf.put((byte) m).put((byte) ((m * (255 - m) + 127) / 255));
+        }
         buf.position(0);
         int tex = newTexture(GLES30.GL_REPEAT, GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_LINEAR_MIPMAP_LINEAR);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, w, h, 0, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, buf);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RG8, w, h, 0, GLES30.GL_RG, GLES30.GL_UNSIGNED_BYTE, buf);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4);
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
         // lu le long de la traversée d'un quart de cellule (textureGrad) : filtrage anisotrope si la puce le permet
@@ -721,24 +731,27 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 takeCapture(cap);
                 measure = false;
             }
-            if (q <= 0 && (capLevel < 0 || capFps != fps)) {     // qualité automatique : la puce est mesurée une fois
+            if (q <= 0 && capLevel >= 0 && again()) recheck = true;
+            if (q <= 0 && (capLevel < 0 || capFps != fps || recheck)) {     // qualité automatique : la puce est mesurée
                 capFps = fps;
-                int saved = loadCalibration();          // niveau + 10 × état thermique pendant la mesure
+                // niveau + 10 × état thermique pendant la mesure + 100 × mesures refaites sans gain ; -1 : pas encore mesurée
+                int saved = loadCalibration(), known = saved < 0 ? -1 : saved % 10;
+                tries = saved < 0 ? 0 : saved / 100;
+                calibHeat = saved < 0 ? 0 : saved / 10 % 10;
                 if (saved < 0 || recheck) {
                     // Chaud, le téléphone peut brider sa puce (mesuré : Adreno 840 plafonné à 461 MHz au lieu de
                     // 1 300) et la mesure la sous-estime. Elle est donc refaite dès qu'il est plus frais (watchHeat),
                     // et la meilleure est gardée : une puce ne paraît jamais plus rapide qu'elle n'est.
-                    int heat = thermalStatus();
-                    int lvl = calibrate(pr, full, vx, vy, vw, vh, heat);
-                    if (saved >= 0) lvl = Math.max(lvl, saved % 10);
-                    saveCalibration(lvl, heat);
-                    capLevel = lvl;
-                    calibHeat = heat;
-                } else {
-                    capLevel = saved % 10;
-                    calibHeat = saved / 10;
+                    calibHeat = thermalStatus();
+                    int lvl = calibrate(pr, full, vx, vy, vw, vh, calibHeat, known);
+                    if (lvl > known) tries = 0;
+                    else if (calibHeat == 0) tries++;
+                    known = lvl;
+                    saveCalibration(known, calibHeat, tries);
                 }
+                capLevel = known;
                 recheck = false;
+                againAt = System.nanoTime() + (tries == 0 ? 60 : 600) * 1_000_000_000L;
                 lateCap = AUTO_SCALE.length - 1;
                 late = lateHold = 0;
                 measure = false;
@@ -826,15 +839,16 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
      * BackgroundContext, et allongent certaines images). Le plus fin dont l'image tient dans GPU_SHARE de l'intervalle
      * entre deux images est retenu : la puce garde alors l'essentiel de sa puissance libre et retombe à une
      * fréquence modérée. Mesure faite à chaque installation, pour cette taille d'écran et cette cadence, puis gardée
-     * (refaite si le téléphone était chaud, voir onDrawFrame). heat : état thermique d'Android, pour le journal.
+     * (refaite si le téléphone était chaud, voir onDrawFrame, ou si elle est basse, voir again). heat : état thermique
+     * d'Android, pour le journal ; known : le niveau déjà tenu (-1 : aucun), seuls ceux au-dessus sont mesurés.
      */
-    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh, int heat) {
+    private int calibrate(HashMap<String, float[]> pr, boolean full, int vx, int vy, int vw, int vh, int heat, int known) {
         // Les programmes de tous les niveaux, avant la mesure : compilé en plein milieu (0,1 s), celui d'un niveau laissait
         // la puce au repos, sa fréquence retombait, et ce niveau paraissait trois fois trop lent.
         for (float s : AUTO_SCALE) sceneFor(pr, (int) QUALITY[qualityIndex(s)][2]);
         long start = System.nanoTime();
         float period = 1000f / (fps <= 0 ? 60 : fps), target = GPU_SHARE * period;
-        int top = AUTO_SCALE.length - 1, chosen = 0;
+        int top = AUTO_SCALE.length - 1, chosen = Math.max(0, known);
         StringBuilder log = new StringBuilder(" montée");
         // La puce monte en fréquence par paliers de 40 ms environ (relevé sur un Adreno 840) : des images au niveau moyen
         // jusqu'à ce que leur durée ne baisse plus depuis trois paliers, 1,5 s au plus. Compté en temps, et non en images :
@@ -850,7 +864,7 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
             }
         }
         log.append(" ms ;");
-        for (int level = 0; level <= top; level++) {
+        for (int level = known + 1; level <= top; level++) {
             float b = Float.MAX_VALUE;
             for (int i = 0; i < 5; i++) b = Math.min(b, timedFrame(pr, level, full, vx, vy, vw, vh));
             log.append(' ').append(level).append(" : ").append(Math.round(b * 10f) / 10f).append(" ms,");
@@ -894,15 +908,15 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
         return Params.prefs(ctx).getInt(calibrationKey(), -1);
     }
 
-    /** Garde la mesure (et l'état thermique d'alors) ; celles d'une autre installation de l'app sont effacées. */
-    private void saveCalibration(int level, int heat) {
+    /** Garde la mesure, l'état thermique d'alors et le nombre d'essais ; celles d'une autre installation de l'app sont effacées. */
+    private void saveCalibration(int level, int heat, int tries) {
         SharedPreferences p = Params.prefs(ctx);
         SharedPreferences.Editor e = p.edit();
         String version = installTag();
         for (String k : p.getAll().keySet()) {
             if (k.startsWith("auto.") && k.contains("|") && (!k.startsWith("auto.v2|") || !k.endsWith(version))) e.remove(k);
         }
-        e.putInt(calibrationKey(), level + 10 * heat).apply();
+        e.putInt(calibrationKey(), level + 10 * heat + 100 * tries).apply();
     }
 
     /**
@@ -921,15 +935,32 @@ final class BlackHoleRenderer implements GLSurfaceView.Renderer {
                 .apply();
     }
 
+    /**
+     * Faut-il refaire la mesure ? Elle ne peut que sous-estimer la puce, quand autre chose allonge les images : la mise à jour
+     * de l'app en cours, l'écran qui se déplie, une autre app. Gardée telle quelle jusqu'à la mise à jour suivante, une seule
+     * mesure malchanceuse laissait le fond d'écran au niveau le plus grossier. Tant qu'elle est sous le dernier niveau, elle est
+     * donc refaite au calme : une minute au moins après la précédente, quand l'image tourne sans coupure depuis 3 s et que le
+     * téléphone est frais. Après trois essais sans gain (10 minutes entre deux), la puce n'en fait vraiment pas plus. L'image
+     * se fige une fraction de seconde à chaque fois : seuls les niveaux au-dessus sont mesurés.
+     */
+    private boolean again() {
+        long now = System.nanoTime();
+        if (now - drawAt > 500_000_000L) calmAt = now;             // le fond d'écran vient de reparaître
+        drawAt = now;
+        if (!remeasure || capLevel >= AUTO_SCALE.length - 1 || tries >= 3 || calibHeat > 0 || heatStep > 0
+                || now < againAt || now - calmAt < 3_000_000_000L) return false;
+        if (thermalStatus() == 0) return true;
+        againAt = now + 60_000_000_000L;
+        return false;
+    }
+
     /** Chaleur : si Android prévoit de devoir ralentir la puce (API thermique), un ou deux niveaux de moins. */
     private void watchHeat() {
         long now = System.nanoTime();
         if (heatAt != 0 && now - heatAt < 10_000_000_000L) return;     // l'API n'aime pas être interrogée souvent
         heatAt = now;
-        if (calibHeat > 0 && thermalStatus() < calibHeat) {
-            recheck = true;
-            capFps = -1;                            // plus frais que pendant la mesure : refaite à l'image suivante
-        }
+        // plus frais que pendant la mesure : refaite à l'image suivante, s'il reste un niveau à gagner
+        if (calibHeat > 0 && capLevel >= 0 && capLevel < AUTO_SCALE.length - 1 && thermalStatus() < calibHeat) recheck = true;
         if (Build.VERSION.SDK_INT < 30) return;
         PowerManager pm = ctx.getSystemService(PowerManager.class);
         if (pm == null) return;

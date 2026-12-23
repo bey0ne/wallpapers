@@ -185,7 +185,14 @@ BH.init = async function () {
   const lanes = await image('textures/lanes.png');      // couloirs de poussière : répétés en x seulement
   tex.lanes = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex.lanes);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, lanes);
+  {                                                     // deux canaux, comme loadLanes : le masque m, et m (1 - m)
+    const c = document.createElement('canvas'), w = c.width = lanes.width, h = c.height = lanes.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(lanes, 0, 0);
+    const px = g.getImageData(0, 0, w, h).data, out = new Uint8Array(2 * w * h);
+    for (let i = 0; i < w * h; i++) { const m = px[4 * i]; out[2 * i] = m; out[2 * i + 1] = Math.floor((m * (255 - m) + 127) / 255); }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w, h, 0, gl.RG, gl.UNSIGNED_BYTE, out);
+  }
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);

@@ -214,14 +214,25 @@ function draw(t) {
 function loadImage(src) {
   return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
 }
-function texture(img, internal, fmt) {
+function texture(img, internal, fmt) {          // img : une image, ou { w, h, out } (octets)
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.texImage2D(gl.TEXTURE_2D, 0, internal, fmt, gl.UNSIGNED_BYTE, img);
+  if (img.out) gl.texImage2D(gl.TEXTURE_2D, 0, internal, img.w, img.h, 0, fmt, gl.UNSIGNED_BYTE, img.out);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, internal, fmt, gl.UNSIGNED_BYTE, img);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   return t;
+}
+
+// Couloirs de poussière : le masque m, et m (1 - m), dont la moyenne donne aux niveaux de flou la variance de m (scene.frag).
+function lanesTexels(img) {
+  const c = document.createElement('canvas'), w = c.width = img.width, h = c.height = img.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
+  const px = g.getImageData(0, 0, w, h).data, out = new Uint8Array(2 * w * h);
+  for (let i = 0; i < w * h; i++) { const m = px[4 * i]; out[2 * i] = m; out[2 * i + 1] = Math.floor((m * (255 - m) + 127) / 255); }
+  return { w, h, out };
 }
 
 async function init() {
@@ -235,7 +246,7 @@ async function init() {
   rowsBuf = gl.createBuffer();
   const [noise, lanes, sky] = await Promise.all([loadImage('textures/noise.png'), loadImage('textures/lanes.png'), loadImage('textures/sky.jpg')]);
   tex.noise = texture(noise, gl.RGB8, gl.RGB);
-  tex.lanes = texture(lanes, gl.R8, gl.RED);                  // couloirs de poussière : répétés en x seulement
+  tex.lanes = texture(lanesTexels(lanes), gl.RG8, gl.RG);     // couloirs de poussière : répétés en x seulement
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');   // lu le long de la traversée (textureGrad)
   if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
