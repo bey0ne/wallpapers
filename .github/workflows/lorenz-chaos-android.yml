@@ -2,6 +2,8 @@ name: Lorenz Chaos pour Android
 
 on:
   push:
+    # sans filtre de branche, chaque étiquette trou-noir-vX.Y republiait Lorenz : GitHub ne regarde pas les chemins des étiquettes
+    branches: [ main ]
     paths: [ 'pc/lorenz-chaos/index.html', 'android/lorenz-chaos/**', '.github/workflows/lorenz-chaos-android.yml' ]
   workflow_dispatch: {}
 
