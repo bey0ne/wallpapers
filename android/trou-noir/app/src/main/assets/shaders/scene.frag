@@ -53,11 +53,11 @@ layout(location = 1) out vec4 fragLens;
 
 const float EK = 0.011109;                // exp(-KS² / 2)
 const float NORM = 2.46054;               // masse du profil vertical sur toute l'épaisseur (en écarts-types)
-// Une cellule ne parcourt pas plus de 8 % du rayon local. Le motif des couloirs de poussière n'y est lu qu'en un
-// point : à 20 %, une cellule rasante en traversait une quarantaine de texels et devenait tout entière claire ou
-// poussiéreuse d'un pixel au suivant (pans à bord droit, dents en peigne). Mesuré en Ultra : écart à la référence
-// fine (LF 0,04) dans la zone touchée 7,1 → 3,6 niveaux sur 255 ; cellules éclairées +47 % (+60 % en Éco).
-const float LF = 0.08;
+// Longueur d'une cellule, en part du rayon local. Le motif des couloirs de poussière, très contrasté, n'y est lu qu'en
+// quatre points : trop longue, elle passe d'un coup de claire à poussiéreuse d'un pixel au suivant. Plus elle est courte,
+// plus l'image approche d'un calcul très fin (LF 0,02), et plus elle coûte. Écart à ce calcul, en niveaux sur 255 et en
+// moyenne sur 12 vues : 6,7 à 8 %, 5,8 à 7 %, 4,1 à 5 %.
+const float LF = OCT > 4 ? 0.05 : 0.07;
 const float TURNS1 = 1336.0;              // tours par boucle au rayon 1 (une orbite en 14 s au rayon 3)
 const float KAP = 8.0;                    // opacité du gaz et de la poussière : un gaz dense, qui fait des nuages
 const float TAPER = 0.3;                  // part de l'épaisseur qui reste au bord externe (le disque s'y amincit)
@@ -80,16 +80,18 @@ float erfB(float x) {                      // erreur < 2e-4
 }
 
 // Quart d'une cellule qui traverse plus d'un écart-type de hauteur : la hauteur y passe presque linéairement de a à b (en
-// écarts-types locaux ; ea, eb : leur erf / √2). x : sa densité moyenne (1 au cœur du plan), profil gaussien ramené à zéro
-// au bord de l'épaisseur ; y : celle de ses couches externes (vers 1,1 à 1,5 écart-type du plan). Un quart presque à
+// écarts-types locaux ; ea, eb : leur erf / √2). x : sa densité moyenne (1 - EK au cœur du plan), profil gaussien ramené à
+// zéro au bord de l'épaisseur ; y : celle de ses couches externes (vers 1,1 à 1,5 écart-type du plan). Un quart presque à
 // hauteur constante prend la valeur en son milieu ; un quart tout entier au-delà de 1,5 écart-type, d'un même côté du
 // plan, est tout entier dans les couches externes.
 vec2 steepPart(float a, float b, float ea, float eb) {
     const float e1 = 0.728668, e2 = 0.866386;          // erf(1,1 / √2), erf(1,5 / √2)
     float d = b - a, m = 0.5 * (a + b), de = eb - ea, level = step(abs(d), 0.05);
     float inner = clamp(eb, -e1, e1) - clamp(ea, -e1, e1) + clamp(eb, -e2, e2) - clamp(ea, -e2, e2);
-    float dens = max(mix(1.2533141 * de / (d + level), exp(-0.5 * m * m), level) - EK, 0.0) * (1.0 / (1.0 - EK));
-    return dens * vec2(1.0, mix(clamp(1.0 - 0.5 * inner / (de + step(abs(de), 1.0e-6)), 0.0, 1.0), smoothstep(0.9, 1.7, abs(m)), level));
+    float mass = 1.2533141 * de - EK * (clamp(b, -KS, KS) - clamp(a, -KS, KS));
+    float dens = max(mix(mass / (d + level), exp(-0.5 * m * m) - EK, level), 0.0);
+    float outer = clamp(1.0 - 0.5 * inner / (de + step(abs(de), 1.0e-6)), 0.0, 1.0);
+    return dens * vec2(1.0, mix(outer, smoothstep(0.9, 1.7, abs(m)), level));
 }
 
 // Une cellule longue lit ses textures moyennées sur sa partie visible : le bruit y perd des détails, donc de la
@@ -228,21 +230,22 @@ struct Cell {
     float wDust, spark;         // … poussière ; étincelles (ou leur éclat moyen, sans la dernière octave)
     float edge;                 // largeur du dégradé du bord externe (edgeOf)
     float ge;                   // décalage Doppler
-    float hf;                   // part des couches externes dans toute la masse de la cellule
 };
-float gWt = 1.0;                // poids du tracé en cours (voir main)
 
 // Un quart de cellule traversé par le rayon : sa lumière s'ajoute à C, son opacité réduit T.
 //   ur, vr : le rayon au début de la cellule
-//   fm     : milieu du quart, de 0 à 1 le long de la portion comprise dans le disque ; sA, sB : relief à ses deux bouts
+//   fA     : début du quart, de 0 à 1 le long de la portion comprise dans le disque ; sA, sB : relief à ses deux bouts
+//   fr     : où lire le motif, de 0 à 1 le long du quart
 //   colm   : épaisseurs de disque traversées dans ce quart (1 = tout le disque vu de face)
-void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float fm, float sA, float sB, float colm) {
-    // rayon au milieu du quart, à son début, à sa fin ; azimut du milieu, en tours
-    float ua = ur + c.du * c.a, ub = c.du * c.dp, fA = fm - 0.125, fB = fm + 0.125;
+//   hf     : part de cette masse prise par les couches externes
+void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float fA, float fr,
+                  float sA, float sB, float colm, float hf) {
+    // rayon au point lu, au début du quart, à sa fin ; azimut de ce point, en tours
+    float fm = fA + 0.25 * fr, fB = fA + 0.25, ua = ur + c.du * c.a, ub = c.du * c.dp;
     float r = 1.0 / rayAt(c.a + c.dp * fm, ur, vr).x, rA = 1.0 / (ua + ub * fA), rB = 1.0 / (ua + ub * fB);
     float th01 = c.th + c.dth * (c.dp * (fm - 0.5));
-    // hauteur du milieu, en écarts-types locaux, et sa variation d'un bout à l'autre ; part des couches externes au milieu
-    float x = 2.0 * (c.xa + (c.x1 + c.x2 * fm) * fm) / (sA + sB), halo = smoothstep(0.9, 1.7, abs(x));
+    // hauteur du point lu, en écarts-types locaux, et sa variation d'un bout à l'autre du quart ; part des couches externes
+    float x = (c.xa + (c.x1 + c.x2 * fm) * fm) / mix(sA, sB, fr), halo = smoothstep(0.9, 1.7, abs(x));
     float dx = abs((c.xa + (c.x1 + c.x2 * fB) * fB) / sB - (c.xa + (c.x1 + c.x2 * fA) * fA) / sA);
     float hwP = 0.5 * max(c.fp, 1.0e-5), cov = clamp((min(r + hwP, uOuter) - max(r - hwP, uInner)) * 0.5 / hwP, 0.0, 1.0);
     float lo = clamp(r - c.hw, uInner, uOuter), w = max(min(r + c.hw, uOuter) - lo, 0.0);
@@ -309,10 +312,10 @@ void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float
 
     // --- transfert : gaz émetteur et poussière (dans les couches externes) mélangés dans la cellule
     float gas = 1.98 * density, dust = uDust * 17.0 * lane * ssMoments(0.05, 0.45, vec4(c.wDust), soft).x;
-    float tau = KAP * edge * colm * (gas * (1.0 - 0.6 * c.hf) + dust * c.hf);
+    float tau = KAP * edge * colm * (gas * (1.0 - 0.6 * hf) + dust * hf);
     float alpha = 1.0 - exp(-tau);
     // La lumière qui sort : la part de l'opacité due au gaz émetteur (le reste est de la poussière) et
-    // l'assombrissement des couches externes, pris au milieu du quart.
+    // l'assombrissement des couches externes, pris au point lu.
     float gasM = gas * (1.0 - 0.6 * halo), dustM = dust * halo;
     float sq = (1.0 - 0.15 * halo) * (1.0 - 0.8 * uDust * lane * (1.0 - halo));
     vec3 emit = S * (alpha * sq * gasM / max(gasM + dustM, 1.0e-6));
@@ -327,14 +330,15 @@ void shadeQuarter(inout vec3 C, inout float T, Cell c, float ur, float vr, float
 #endif
         emit += ramp(qm + 0.3) * (sp2 * 14.0 * uSparks * edge * (0.25 + inten) * (1.0 - halo) * min(colm * 1.44, 1.0));
     }
-    C += (gWt * T * cov) * emit;
+    C += (T * cov) * emit;
     T *= 1.0 - alpha * cov;
 }
 
-// Origine de la chaîne de cellules en cours : 1 si ses bords sont à phi fixe (entrée par la surface du disque, grille,
-// fin de traversée), 0 s'ils sont à distance fixe de la caméra (la caméra est dans l'épaisseur et le rayon y entre
-// dès son départ). Le rayon voisin, dans le même plan, découpe alors ses cellules aux mêmes phi ou aux mêmes
-// distances, ce qui fixe le glissement du point lu d'un pixel à l'autre (voir cellShade).
+// Origine de la chaîne de cellules en cours : 1 si ses bords sont à phi fixe (cellules de longueur cellMax, fin de
+// traversée, entrée par une surface plate du gaz), 0 s'ils sont à distance fixe (la caméra est dans l'épaisseur et le rayon
+// y commence, ou la surface du gaz monte brusquement devant lui), entre les deux sinon. Le rayon voisin, dans le même
+// plan, découpe alors ses cellules aux mêmes phi ou aux mêmes distances, ce qui fixe le glissement du point lu d'un pixel
+// à l'autre (voir cellShade).
 float gAnchorPhi = 1.0;
 // Relief du gaz aux points d'une cellule (azimut th01 en tours, lr de mapLo à mapHi ramené de 0 à 1), lu dans sa carte
 // (relief.frag). Le filtre ne dépend que de l'état local du rayon au milieu de la cellule, jamais du découpage en
@@ -347,38 +351,43 @@ float sAt(float s0, vec4 sv, float f) {
     return s0 + dot(vec4(sv.x - s0, sv.y - sv.x, sv.z - sv.y, sv.w - sv.z), clamp(4.0 * f - vec4(0.0, 1.0, 2.0, 3.0), 0.0, 1.0));
 }
 
-// Densité de chaque quart de cellule, exponentielle de A (début) à B (fin) : sa moyenne (moyenne logarithmique).
-vec4 logMean(vec4 A, vec4 B) {
-    vec4 L = log(B / A);
-    vec4 near = step(abs(L), vec4(1.0e-3));
-    return mix((B - A) / mix(L, vec4(1.0), near), 0.5 * (A + B), near);
+// Densité le long de chaque quart de cellule : linéaire de A (début) à B (fin), négative là où il n'y a plus de gaz.
+// Sa moyenne, la partie négative comptée pour zéro.
+vec4 rampMean(vec4 A, vec4 B) {
+    vec4 p = max(A, 0.0) + max(B, 0.0);
+    return 0.5 * p * p / max(abs(A) + abs(B), 1.0e-12);
 }
-// Position (0 à 1) le long d'une cellule où une part q de son opacité est franchie. L'opacité cumulée est connue
-// aux quarts de la cellule (M, M.w = 1) ; M0 : la même, un quart plus tôt ; Mi : l'inverse de l'opacité de chaque
-// quart, où la densité est exponentielle de A à B.
-float massPosL(vec4 M0, vec4 Mi, vec4 A, vec4 B, float q) {
+// Place, de 0 à 1 le long de chaque quart, où une part q de sa masse est franchie.
+vec4 rampPos(vec4 A, vec4 B, vec4 q) {
+    vec4 a = max(A, 0.0), b = max(B, 0.0), d = B - A;
+    vec4 near = max(step(abs(d), 1.0e-3 * (abs(A) + abs(B))), step(a + b, vec4(0.0)));
+    return mix((sqrt(a * a + (b * b - a * a) * q) - A) / mix(d, vec4(1.0), near), q, near);
+}
+// Place, de 0 à 1 le long de la cellule, où une part q de son opacité est franchie. L'opacité cumulée est connue aux quarts
+// de la cellule (M, M.w = 1) ; M0 : la même, un quart plus tôt ; Mi : l'inverse de l'opacité de chaque quart.
+float cellPos(vec4 M0, vec4 Mi, vec4 A, vec4 B, float q) {
     vec4 m = clamp((q - M0) * Mi, 0.0, 1.0);
-    vec4 L = log(B / A);
-    vec4 near = step(abs(L), vec4(1.0e-3));
-    vec4 t = log(1.0 + m * (B / A - 1.0)) / mix(L, vec4(1.0), near);
-    return 0.25 * dot(mix(t, m, near), vec4(1.0));
+    return 0.25 * dot(rampPos(A, B, m) * step(1.0e-6, m), vec4(1.0));
+}
+// Profondeur optique moyenne d'où sort la lumière d'une couche d'épaisseur optique t, en part de t.
+vec4 outDepth(vec4 t) {
+    vec4 e = exp(-t), low = step(t, vec4(0.05));
+    return mix((1.0 - (1.0 + t) * e) / mix(t * (1.0 - e), vec4(1.0), low), 0.5 - t / 12.0, low);
 }
 
-// Longueur maximale d'une cellule qui commence ici. Courte si le rayon plonge : sa distance au trou change
-// vite ; sans limite s'il repart au loin, au-delà du disque (sinon, vers l'infini, l'angle balayé converge
-// et les cellules ne finiraient jamais). Évaluée au début même de la cellule, un point qui varie
-// continûment d'un pixel à l'autre : la découpe aussi.
-float cellLimit(float u, float v) {
-    return v <= 0.0 && u * (uOuter * 1.02 + 0.5) <= 1.0 ? gHmax : LF * u * inversesqrt(u * u + v * v);
-}
+// Longueur maximale d'une cellule selon la pente du rayon : courte s'il plonge, car sa distance au trou change vite.
+// Évaluée au début même de la cellule, un point qui varie continûment d'un pixel à l'autre : la découpe aussi.
+float cellLimit(float u, float v) { return LF * u * inversesqrt(u * u + v * v); }
 
-// Fin (cHi) de la cellule qui commence à phi, dans la traversée qui finit à pEnd. wk : pas de la grille où tombent ses
-// bords, ancrée à la caméra (cam) ou centrée sur le passage du plan (voir main).
-//   bord : la cellule s'arrête à la grille ou au bout de la traversée, et non à sa longueur maximale
+// Longueur maximale d'une cellule, quelle que soit la pente du rayon : la traversée partagée en uSheets, ou un pas
+// d'intégration
+float cellMax() { return min(2.0 * gDel / float(uSheets), gHmax); }
+// Fin (cHi) de la cellule qui commence à phi, dans la traversée qui finit à pEnd.
+//   bord : elle s'arrête à la longueur wk (cellMax) ou au bout de la traversée, et non à celle que permet la pente du rayon
 //   bout : elle termine la traversée
-void cellSpan(float phi, float u, float v, float pEnd, float wk, bool cam, out float cHi, out bool bord, out bool bout) {
-    float o = cam ? 0.0 : pEnd - gDel - 0.5 * wk, lim = phi + cellLimit(u, v);
-    cHi = min(min(lim, o + (floor((phi - o) / wk + 1.0e-3) + 1.0) * wk), pEnd);
+void cellSpan(float phi, float u, float v, float pEnd, float wk, out float cHi, out bool bord, out bool bout) {
+    float lim = phi + cellLimit(u, v);
+    cHi = min(min(lim, phi + wk), pEnd);
     bord = cHi < lim - 1.0e-6;
     bout = cHi > pEnd - 1.0e-4 * wk;
 }
@@ -391,9 +400,19 @@ bool cellNear(float w, float u, float v, float ju, float jv) {
     return hi * (uOuter * l2 + e) > l2 && lo * (uInner * l2 - e) < l2;
 }
 
+// Hors du disque, au-delà de son bord externe ou dans le creux central : longueur jusqu'à ce bord, où une parabole mène le
+// rayon ; sans limite s'il n'y revient pas. gap : l'écart en u jusqu'au bord, moins une marge de 2 % et de l'empreinte du
+// pixel (bornée : elle grandit sans fin quand le rayon part au loin). Nul si le rayon est dans le disque ou à sa portée.
+float discJump(float u, float v, float ju) {
+    vec2 ue = 1.0 / vec2(uOuter, uInner), m = min(vec2(abs(ju)), 0.3 * ue) + 0.02 * ue;
+    float gap = max(ue.x - m.x - u, 0.0) + min(ue.y + m.y - u, 0.0);
+    float q = v * v + 2.0 * u * (gK * u - 1.0) * gap, s = sign(gap) * v + sqrt(max(q, 0.0));
+    return gap == 0.0 ? 0.0 : q > 0.0 && s > 0.0 ? 2.0 * abs(gap) / s : BIG;
+}
+
 // Une cellule de largeur w ; le pas d'intégration est tombé à son début (u, v, ju, jv). Le rayon le long de la cellule
 // (développement limité) donne la portion comprise entre les bords du disque, élargis d'un demi-pixel. Faux s'il n'y en a
-// pas. cLim : 1 pour une cellule raccourcie par cellLimit, 0 si la grille la limite.
+// pas. cLim : 1 pour une cellule raccourcie par cellLimit, 0 si cellMax la limite.
 bool cellEdges(out Cell c, float w, float cLim, float u, float v, float ju, float jv) {
     float du = rayAt(w, u, v).x - u;
     vec2 mid = rayAt(0.5 * w, u, v);
@@ -412,7 +431,10 @@ bool cellEdges(out Cell c, float w, float cLim, float u, float v, float ju, floa
 
 // Hauteur, azimut et relief du gaz le long de cette portion. Faux si elle passe tout entière au-delà de l'épaisseur du
 // gaz, d'un même côté du plan : la cellule est vide.
-bool cellRelief(inout Cell c, float cLo, float u, float v, float ju, float jv) {
+//   fIn : où le rayon entre dans le gaz, de 0 à 1 le long de la portion ; 0 s'il y est dès le début
+//   fAn : origine de la découpe qui part de là (voir gAnchorPhi)
+bool cellRelief(inout Cell c, float cLo, float u, float v, float ju, float jv, out float fIn, out float fAn) {
+    fIn = 0.0; fAn = 1.0;
     // Hauteur : (gEr.y cos phi + gEt.y sin phi) / sig, au milieu (xm), puis aux deux bouts, à ± dp / 2 (xa, xb) ; entre les
     // trois, une parabole.
     float dm = c.a + 0.5 * c.dp, pm = cLo + dm, cp = cos(pm), sp = sin(pm), q = 0.25 * c.dp * c.dp;
@@ -449,6 +471,17 @@ bool cellRelief(inout Cell c, float cLo, float u, float v, float ju, float jv) {
         // Vers le bord externe, le disque s'amincit (lame) au lieu de se diluer en pleine épaisseur.
         c.s0 *= 1.0 - (1.0 - TAPER) * smoothstep(0.62 * uOuter, uOuter, rA);
         c.sv *= 1.0 - (1.0 - TAPER) * smoothstep(0.62 * uOuter, uOuter, rq);
+        // Entrée du gaz, quand la portion commence au-dehors : là où la hauteur du rayon passe sous KS écarts-types locaux,
+        // dans le premier quart qui finit dans le gaz (hauteur moins épaisseur : eA à son début, eB à sa fin). Un rayon
+        // voisin du même plan a la même hauteur à phi égal. Il entre donc à phi égal si la surface du gaz est plate, à rayon
+        // égal si c'est elle qui monte : fAn est la part de la hauteur dans la variation de leur écart.
+        const vec4 F = vec4(0.25, 0.5, 0.75, 1.0);
+        vec4 hB = abs(c.xa + (c.x1 + c.x2 * F) * F), hA = vec4(abs(c.xa), hB.xyz);
+        vec4 eB = hB - KS * c.sv, eA = vec4(hA.x - KS * c.s0, eB.xyz), ou = step(vec4(0.0), eB);
+        vec4 av = step(0.0, eA.x) * vec4(1.0, ou.x, ou.x * ou.y, ou.x * ou.y * ou.z);        // les quarts jusqu'à celui-là
+        fIn = 0.25 * dot(av, clamp(eA / max(eA - min(eB, 0.0), 1.0e-6), 0.0, 1.0));
+        av *= 1.0 - ou;                                                                      // celui-là seul
+        fAn = min(abs(dot(av, hB - hA)) / max(dot(av, eA - eB), 1.0e-6), 1.0);
         // … puis de celui qui s'y trouve.
         gap -= KS * max(max(c.s0, c.sv.x), max(c.sv.y, max(c.sv.z, c.sv.w)));
     } else gap = 0.0;
@@ -468,28 +501,29 @@ void cellShade(inout vec3 C, inout float T, Cell c, float cLo, float cLim, float
         float c0 = firstCross(), past = clamp((cLo + c.a + c.dp - (c0 + TAU - gDel)) / max(c.dp, 1.0e-6), 0.0, 1.0);
         if (c0 < gDel) w3 = mix(1.0, 1.0 - smoothstep(0.0, gDel, c0), past);
     }
+    // Hauteur en écarts-types locaux et densité du gaz, au début de la cellule (x0, puis gu.x) et à la fin de chaque quart (x,
+    // gv). Hors du gaz, la densité est laissée négative : elle dit où, dans le quart, le rayon passe sa surface.
     const vec4 F = vec4(0.25, 0.5, 0.75, 1.0);
-    // Hauteur en écarts-types locaux ; densité, et densité des couches externes
     float s0 = c.s0, i0 = 1.0 / s0, x0 = c.xa * i0;
     vec4 sv = c.sv, iv = 1.0 / sv, x = (c.xa + (c.x1 + c.x2 * F) * F) * iv;
-    float g0 = max(exp(-0.5 * x0 * x0) - EK, 0.0) * i0, q0 = g0 * smoothstep(0.9, 1.7, abs(x0));
-    vec4 gv = max(exp(-0.5 * x * x) - EK, 0.0) * iv, qv = gv * smoothstep(0.9, 1.7, abs(x));
-    float G;
-    if (abs(c.x1 + c.x2) <= 1.0) {               // densité et part des couches externes : Simpson sur cinq points
-        float sE = g0 + gv.w + 4.0 * (gv.x + gv.z) + 2.0 * gv.y;
-        c.hf = (q0 + qv.w + 4.0 * (qv.x + qv.z) + 2.0 * qv.y) / max(sE, 1.0e-9);
-        G = c.dp * sE * (1.0 / 12.0) * (1.0 / (1.0 - EK));
-    } else {                                     // quart par quart, chacun avec l'échelle de son relief : une seule
-        // échelle, prise au milieu, oubliait le gaz gonflé vers les bouts
-        float e0 = erfB(x0 * 0.70710678), e1 = erfB(x.x * 0.70710678);
-        vec2 m = steepPart(x0, x.x, e0, e1) / (s0 + sv.x);
-        e0 = erfB(x.y * 0.70710678); m += steepPart(x.x, x.y, e1, e0) / (sv.x + sv.y);
-        e1 = erfB(x.z * 0.70710678); m += steepPart(x.y, x.z, e0, e1) / (sv.y + sv.z);
-        e0 = erfB(x.w * 0.70710678); m += steepPart(x.z, x.w, e1, e0) / (sv.z + sv.w);
-        G = 0.5 * c.dp * m.x;
-        c.hf = m.y / max(m.x, 1.0e-12);
+    vec4 gv = (exp(-0.5 * x * x) - EK) * iv, gu = vec4((exp(-0.5 * x0 * x0) - EK) * i0, gv.xyz);
+    // Chaque quart : sa densité moyenne (cm), et la part qu'y prennent les couches externes (hq). La cellule traverse au plus
+    // un écart-type de hauteur : densité linéaire le long du quart ; davantage : intégrale exacte du profil.
+    vec4 cm, hq;
+    if (abs(c.x1 + c.x2) <= 1.0) {
+        cm = rampMean(gu, gv);
+        vec4 a = max(gu, 0.0), b = max(gv, 0.0), hv = smoothstep(0.9, 1.7, abs(x));
+        hq = (a * vec4(smoothstep(0.9, 1.7, abs(x0)), hv.xyz) + b * hv) / max(a + b, 1.0e-9);
+    } else {
+        vec4 y = clamp(x, -KS, KS) * 0.70710678;
+        float e0 = erfB(clamp(x0, -KS, KS) * 0.70710678), e1 = erfB(y.x), e2 = erfB(y.y), e3 = erfB(y.z), e4 = erfB(y.w);
+        vec2 m0 = steepPart(x0, x.x, e0, e1), m1 = steepPart(x.x, x.y, e1, e2);
+        vec2 m2 = steepPart(x.y, x.z, e2, e3), m3 = steepPart(x.z, x.w, e3, e4);
+        cm = vec4(m0.x, m1.x, m2.x, m3.x);
+        hq = vec4(m0.y, m1.y, m2.y, m3.y) / max(cm, 1.0e-12);
+        cm *= 2.0 / (vec4(s0, sv.xyz) + sv);
     }
-    G *= w3;
+    float sm = cm.x + cm.y + cm.z + cm.w, G = w3 * 0.25 / (1.0 - EK) * c.dp * sm;
     if (G > 1.0e-5 * gSig) {
         float ua = u + c.du * c.a, ub = c.du * c.dp, rA = 1.0 / ua;
         vec4 rq = 1.0 / (ua + ub * F);
@@ -501,26 +535,22 @@ void cellShade(inout vec3 C, inout float T, Cell c, float cLo, float cLim, float
         // gaz 1,98 (1 - 0,22 turbulence), poussière 17 x 0,24 = 4,08 par unité de poussière). La partie visible est
         // donc placée en épaisseur optique attendue (M : son cumul aux quarts de la cellule), et non en longueur.
         float kE = KAP * 1.98 * (1.0 - 0.22 * uTurb), kH = KAP * uDust * 4.08 - 0.6 * kE;
-        float d0 = (1.0 - smoothstep(0.62 * uOuter, uOuter, rA)) * (kE * g0 + kH * q0);
-        vec4 dv = (1.0 - smoothstep(0.62 * uOuter, uOuter, rq)) * (kE * gv + kH * qv);
-        float dE = 1.0e-4 * max(max(d0, max(max(dv.x, dv.y), max(dv.z, dv.w))), 1.0e-20);
-        vec4 dA = max(vec4(d0, dv.xyz), dE), dB = max(dv, dE);
-        vec4 M = 2.0 * logMean(dA, dB);                          // opacité de chaque quart
-        float gE = 1.0e-4 * max(max(g0, max(max(gv.x, gv.y), max(gv.z, gv.w))), 1.0e-20);
-        vec4 cm = logMean(max(vec4(g0, gv.xyz), gE), max(gv, gE));    // masse de gaz de chaque quart
-        float mA = cm.x + cm.y + cm.z + cm.w;
-        float tau0 = colm * (2.0 * mA > 1.0e-6 ? 0.5 * (M.x + M.y + M.z + M.w) / mA : kE * edgeAvg(rA, rq.w, edgeOf(0.0)));
-        cm /= max(mA, 1.0e-20);
-        cm *= step(1.0e-3, cm) * colm;
+        cm *= colm / sm;                                         // épaisseurs de disque traversées dans chaque quart
+        vec4 ev = 1.0 - smoothstep(0.62 * uOuter, uOuter, rq);
+        vec4 te = cm * (kE + kH * hq) * 0.5 * (vec4(1.0 - smoothstep(0.62 * uOuter, uOuter, rA), ev.xyz) + ev), M = te;
         M.y += M.x; M.z += M.y; M.w += M.z;
-        M = M.w > 1.0e-6 ? M / M.w : F;
+        float tau0 = M.w;
+        M = tau0 > 1.0e-6 ? M / tau0 : F;
         vec4 M0 = vec4(0.0, M.xyz), Mi = 1.0 / max(M - M0, 1.0e-6);
+        // Où lire le motif dans chaque quart : à la profondeur d'où sort sa lumière, comptée depuis son entrée dans le gaz.
+        // Au milieu du quart, le point lu serait hors du gaz quand le rayon n'en traverse qu'un bout.
+        vec4 fr = clamp(rampPos(gu, gv, outDepth(te)), 0.0, 1.0);
+        cm *= step(1.0e-3, te + cm);                             // un quart presque vide n'est pas lu
         // Profondeur optique moyenne d'où sort la lumière, en part de tau0, et partie visible autour (de 0 à 2 fv,
         // mesurée de 0,1 à 1,9 fv puis rallongée d'autant) : l'empreinte du pixel sur le disque est prise là.
-        float fv = tau0 < 0.05 ? 0.5 - tau0 / 12.0
-                 : (1.0 - (1.0 + tau0) * exp(-tau0)) / (tau0 * (1.0 - exp(-tau0)));
-        float lv = c.dp * (0.25 / 0.9) * dot(clamp((1.9 * fv - M0) * Mi, 0.0, 1.0) - clamp((0.1 * fv - M0) * Mi, 0.0, 1.0), vec4(1.0));
-        float fc = massPosL(M0, Mi, dA, dB, fv), ps = c.dp * fc, dc = c.a + ps;      // le milieu de cette partie visible
+        float fv = outDepth(vec4(tau0)).x;
+        float lv = c.dp / 0.9 * (cellPos(M0, Mi, gu, gv, min(1.9 * fv, 1.0)) - cellPos(M0, Mi, gu, gv, 0.1 * fv));
+        float fc = cellPos(M0, Mi, gu, gv, fv), ps = c.dp * fc, dc = c.a + ps;      // le milieu de cette partie visible
         vec2 sp = rayAt(dc, u, v);
         float rc = 1.0 / sp.x, vc = sp.y * rc, sn = sin(cLo + dc);
         float fth = max(abs(sn) * Dpsi, c.fp * abs(vc) * sp.x * cLim);
@@ -538,14 +568,13 @@ void cellShade(inout vec3 C, inout float T, Cell c, float cLo, float cLim, float
         dIn *= mix(1.0 / (1.0 + vc * vc), 1.0, gAnchorPhi);
         float dPhiOut = abs((c.xa + (c.x1 + c.x2 * fc) * fc) / (sAc * sAc) * sn * Ny * Dpsi * gIsig) * 0.5 * lv;
         float frS = rc * rc * length(vec2(dIn, sp.y * dPhiOut));
-        // La cellule est éclairée quart par quart, d'avant en arrière : chaque quart lit le motif en son milieu, avec sa
-        // part de la masse de gaz, et son opacité (qui suit le motif) cache les quarts suivants. Sous un angle rasant,
-        // le rayon traverse plusieurs anneaux dans une même cellule : une seule lecture, placée à la profondeur visible
-        // attendue (qui ne dépend pas du motif), les fondait en une bande lisse, liée à la grille de la caméra, qui ne
-        // suivait pas le mouvement du disque. Motif à l'empreinte du pixel, et moyenné sur le quart : en rayon sur toute
-        // son étendue (le point lu glisserait sinon avec la grille de la caméra, et les anneaux feraient des bandes
-        // verticales) ; le long de l'orbite, sur sa longueur sans dépasser la partie visible, à moitié pour une cellule
-        // limitée par la grille, entièrement pour une cellule raccourcie.
+        // La cellule est éclairée quart par quart, d'avant en arrière : chaque quart lit le motif avec sa part de la masse
+        // de gaz, et son opacité (qui suit le motif) cache les quarts suivants. Sous un angle rasant, le rayon traverse
+        // plusieurs anneaux dans une même cellule : une seule lecture, placée à la profondeur visible attendue (qui ne
+        // dépend pas du motif), les fondait en une bande lisse, qui ne suivait pas le mouvement du disque. Motif à
+        // l'empreinte du pixel, et moyenné sur le quart : en rayon sur toute son étendue (le point lu glisserait sinon avec
+        // la découpe, et les anneaux feraient des bandes verticales) ; le long de l'orbite, sur sa longueur sans dépasser la
+        // partie visible, à moitié pour une cellule limitée par cellMax, entièrement pour une cellule raccourcie.
         float fthB = max(abs(Ny) * length(vec2(min(lv, 0.25 * c.dp) * (0.25 + 0.25 * cLim), dPhiOut)), fth);
 
         // --- commun aux quatre quarts (étendue en rayon : le quart de la cellule ; niveaux de flou : pris en son milieu)
@@ -595,8 +624,8 @@ void cellShade(inout vec3 C, inout float T, Cell c, float cLo, float cLim, float
         int nq = min(uSteps, 4);                       // toujours 4 : une vraie boucle, que le compilateur ne déroule pas
         for (int k = 0; k < nq; k++) {
             if (T < 0.004) break;
-            if (cm.x > 0.0) shadeQuarter(C, T, c, u, v, 0.25 * float(k) + 0.125, s0, sv.x, cm.x);
-            s0 = sv.x; sv = sv.yzww; cm = cm.yzww;
+            if (cm.x > 0.0) shadeQuarter(C, T, c, u, v, 0.25 * float(k), fr.x, s0, sv.x, cm.x, hq.x);
+            s0 = sv.x; sv = sv.yzww; cm = cm.yzww; hq = hq.yzww; fr = fr.yzww;
         }
     }
 }
@@ -625,7 +654,7 @@ void main() {
     setupRay();
 
     vec3 C = vec3(0.0);
-    float T = 0.0, bImp = rayImpact();
+    float T = 1.0, bImp = rayImpact();
     bool hit = gCosA > 0.0 && bImp < uOuter * 1.08 + 1.5;    // le rayon peut-il atteindre le disque ?
 #ifndef NO_JETS
 #ifndef DEFERRED_SKY
@@ -637,97 +666,97 @@ void main() {
     // --- traversées de l'épaisseur du disque. Autour de chaque passage du plan (mc = -1 : la matière autour
     // de la caméra, mc = 0 : image directe, mc = 1 : image secondaire), la portion du rayon comprise dans
     // l'épaisseur est découpée en cellules ; le pas d'intégration tombe au début de chacune.
-    // Rayon franc : uSheets cellules. Rayon rasant ou plongeant : des cellules courtes, jusqu'à l'opacité.
-    // Ancrage des cellules. Tant que la traversée tient en uSheets cellules, elles la partagent en parts
-    // égales : des tranches d'épaisseur fixe, qui suivent le disque d'un pixel à l'autre. Plus longue, elle
-    // est découpée au pas gHmax ; centrée sur le passage du plan, cette grille glisserait avec lui d'un pixel
-    // à l'autre (très vite pour un rayon presque dans le plan du disque) et chaque glissement d'une cellule
-    // tracerait une ligne sur le disque. Elle est donc ancrée à la caméra (cam : la même grille pour tous
-    // les pixels) ; juste avant ce régime, le rayon est tracé deux fois, une par découpe, et les deux résultats
-    // sont fondus l'un dans l'autre (wCam, gWt).
-    float phi, u, v;                                  // le rayon : angle parcouru, u = 1 / r et du/dphi
-    float ju, jv;                                     // écart du rayon voisin (champ de Jacobi, par pixel)
-    float un, vn, jn, h;                              // le dernier pas : l'état à la fin, et la longueur
-    for (int pass = 0; pass < 2; pass++) {
-        float wCam = smoothstep(0.9, 1.0, 2.0 * gDel / (float(uSheets) * gHmax));
-        if (pass == 1 && (wCam <= 0.0 || wCam >= 1.0)) break;
-        bool cam = wCam >= 1.0 || pass == 1;
-        gWt = wCam >= 1.0 || wCam <= 0.0 ? 1.0 : cam ? wCam : 1.0 - wCam;
-        float Tp = 1.0, mc = 2.0, sNext = BIG, pEnd = 0.0, wk = cam ? gHmax : min(2.0 * gDel / float(uSheets), gHmax);
-        phi = 0.0; u = gU0; v = raySlope(); ju = 0.0; jv = -gU0 * gSq0 / (gSinA * gSinA) * gPix;
-        gAnchorPhi = 1.0;
-        if (hit) {
-            // Première traversée : celle qui contient la caméra (mc = -1), ou sinon la suivante (mc = 0). On va
-            // jusqu'à la fin de l'image secondaire (mc = 1). sNext : début de la prochaine cellule ; pEnd : fin de la
-            // traversée en cours. Un rayon qui ne sort jamais de l'épaisseur (gDel d'un quart de tour) la traverse
-            // d'un seul tenant.
-            float c0 = firstCross();
-            mc = c0 < gDel ? -1.0 : 0.0;
-            sNext = max(c0 - gDel, 0.0);
-            pEnd = c0 + gDel + (cam && gDel >= HALF_PI ? PI * (1.0 - mc) : 0.0);
-            gAnchorPhi = sNext > 0.0 ? 1.0 : 0.0;    // traversée qui commence à la caméra : cellules à distance fixe
-        }
-        for (int i = 0; i < 192; i++) {              // au plus 94 pas mesurés sur cinq vues : marge de 2
-            un = 1.0; vn = 0.0; jn = 0.0; h = 0.0;    // rayon arrêté par le disque : il ne ressort pas
-            // Une cellule commence ici : elle est découpée et traversée d'un coup, puis le pas suivant s'arrête au
-            // début de la suivante (ou à l'entrée de la traversée suivante). mc > 1 : plus rien à traverser. Des blocs
-            // imbriqués, et non des sorties anticipées : le compilateur garderait jusqu'au bout ce que seule une
-            // sortie utilise.
-            if (sNext <= phi) {
-                float cHi; bool bord, bout; Cell c;
-                cellSpan(phi, u, v, pEnd, wk, cam, cHi, bord, bout);
-                if (cellNear(cHi - phi, u, v, ju, jv)) {
-                    float cLim = smoothstep(1.0, 0.6, cellLimit(u, v) / wk);
-                    if (cellEdges(c, cHi - phi, cLim, u, v, ju, jv)) {
-                        if (cellRelief(c, phi, u, v, ju, jv)) {
-                            cellShade(C, Tp, c, phi, cLim, u, v, ju, jv);
-                            // Ce que l'éclairage n'a pas laissé garder est recalculé (Tp est positive : gZ reste nul).
-                            gZ = min(gZ, Tp);
+    // Rayon franc : uSheets cellules au plus. Rayon rasant ou plongeant : des cellules courtes, jusqu'à l'opacité.
+    // La première commence à la surface du gaz (ou à la caméra, si elle est dedans), chacune des autres au bout de la
+    // précédente : d'un pixel à l'autre, elles couvrent le même gaz. Calée sur autre chose (le passage du plan, la caméra),
+    // la découpe glisserait dans le gaz d'un pixel au suivant ; les quarts liraient les couloirs de poussière ailleurs,
+    // et leur masque, très contrasté, couvrirait le disque de hachures et de dents.
+    float phi = 0.0, u = gU0, v = raySlope();                      // le rayon : angle parcouru, u = 1 / r et du/dphi
+    float ju = 0.0, jv = -gU0 * gSq0 / (gSinA * gSinA) * gPix;     // écart du rayon voisin (champ de Jacobi, par pixel)
+    float un, vn, jn, h;                                           // le dernier pas : l'état à la fin, et la longueur
+    float mc = 2.0, sNext = BIG, pEnd = 0.0, wk = cellMax();
+    if (hit) {
+        // Première traversée : celle qui contient la caméra (mc = -1), ou sinon la suivante (mc = 0). On va
+        // jusqu'à la fin de l'image secondaire (mc = 1). sNext : début de la prochaine cellule ; pEnd : fin de la
+        // traversée en cours. Un rayon qui ne sort jamais de l'épaisseur (gDel d'un quart de tour) la traverse
+        // d'un seul tenant.
+        float c0 = firstCross();
+        mc = c0 < gDel ? -1.0 : 0.0;
+        sNext = max(c0 - gDel, 0.0);
+        pEnd = c0 + gDel + (gDel >= HALF_PI ? PI * (1.0 - mc) : 0.0);
+        gAnchorPhi = sNext > 0.0 ? 1.0 : 0.0;    // traversée qui commence à la caméra : cellules à distance fixe
+    }
+    for (int i = 0; i < 256; i++) {              // au plus 147 pas, mesurés sur 175 vues aux réglages extrêmes
+        un = 1.0; vn = 0.0; jn = 0.0; h = 0.0;    // rayon arrêté par le disque : il ne ressort pas
+        // Une cellule commence ici : elle est découpée et traversée d'un coup, puis le pas suivant s'arrête au
+        // début de la suivante (ou à l'entrée de la traversée suivante). mc > 1 : plus rien à traverser. Des blocs
+        // imbriqués, et non des sorties anticipées : le compilateur garderait jusqu'au bout ce que seule une
+        // sortie utilise.
+        if (sNext <= phi) {
+            float cHi, fIn, fAn; bool bord, bout; Cell c;
+            cellSpan(phi, u, v, pEnd, wk, cHi, bord, bout);
+            float jump = phi + discJump(u, v, ju);
+            if (jump > cHi) {
+                // Hors du disque : la cellule s'étend jusqu'à son bord, une distance fixe d'où part la suite.
+                float lim = min(phi + wk, pEnd);
+                cHi = min(jump, lim); bord = jump > lim; bout = cHi > pEnd - 1.0e-4 * wk;
+                gAnchorPhi = 0.0;
+            } else if (cellNear(cHi - phi, u, v, ju, jv)) {
+                float cLim = smoothstep(1.0, 0.6, cellLimit(u, v) / wk);
+                if (cellEdges(c, cHi - phi, cLim, u, v, ju, jv)) {
+                    if (cellRelief(c, phi, u, v, ju, jv, fIn, fAn)) {
+                        if (fIn > 0.0) gAnchorPhi = mix(1.0, fAn, cLim);
+                        if (fIn * c.dp > 0.04 * (cHi - phi)) {
+                            // La cellule commence hors du gaz : elle s'arrête à sa surface, et la suivante en part.
+                            cHi = phi + c.a + fIn * c.dp; bord = false; bout = false;
+                        } else {
+                            cellShade(C, T, c, phi, cLim, u, v, ju, jv);
+                            // Ce que l'éclairage n'a pas laissé garder est recalculé (T est positive : gZ reste nul).
+                            gZ = min(gZ, T);
                             setupRay();
-                            wk = cam ? gHmax : min(2.0 * gDel / float(uSheets), gHmax);
+                            wk = cellMax();
                             float c0 = firstCross(), m0 = c0 < gDel ? -1.0 : 0.0;
-                            pEnd = c0 + gDel + PI * (cam && gDel >= HALF_PI ? 1.0 - m0 : mc - m0);
-                            cellSpan(phi + gZ, u + gZ, v + gZ, pEnd, wk, cam, cHi, bord, bout);
+                            pEnd = c0 + gDel + PI * (gDel >= HALF_PI ? 1.0 - m0 : mc - m0);
+                            cellSpan(phi + gZ, u + gZ, v + gZ, pEnd, wk, cHi, bord, bout);
                         }
                     }
                 }
-                sNext = cHi;
-                if (bord) gAnchorPhi = 1.0;
-                if (bout) {                           // fin de cette traversée : la suivante est un demi-tour plus loin
-#ifndef NO_JETS
-                    vec4 jets = jetsHere();
-                    float nc = mc + (firstCross() < gDel ? 1.0 : 0.0);          // son rang, à partir de 0
-                    Cj += gWt * Tp * (nc < 0.5 ? jets.y : nc < 1.5 ? jets.z : jets.w);
-#endif
-                    mc = cam && gDel >= HALF_PI ? 2.0 : mc + 1.0;
-                    pEnd += PI;
-                    sNext = mc > 1.0 ? BIG : pEnd - 2.0 * gDel;
-                    gAnchorPhi = 1.0;
-                }
-                if (Tp < 0.004) break;
             }
-
-            float tgt = min(phi + gHmax, sNext);
-            // Runge-Kutta 4 sur (u, v) et sur le champ de Jacobi (ju, jv)
-            h = tgt - phi;
-            float K = gK, hh = 0.5 * h, us = u + gZ;
-            float a1 = us * (K * us - 1.0), b1 = (2.0 * K * us - 1.0) * ju;
-            float u2 = u + hh * v, v2 = v + hh * a1, j2 = ju + hh * jv, w2 = jv + hh * b1;
-            float a2 = u2 * (K * u2 - 1.0), b2 = (2.0 * K * u2 - 1.0) * j2;
-            float u3 = u + hh * v2, v3 = v + hh * a2, j3 = ju + hh * w2, w3 = jv + hh * b2;
-            float a3 = u3 * (K * u3 - 1.0), b3 = (2.0 * K * u3 - 1.0) * j3;
-            float u4 = u + h * v3, v4 = v + h * a3, j4 = ju + h * w3, w4 = jv + h * b3;
-            float a4 = u4 * (K * u4 - 1.0), b4 = (2.0 * K * u4 - 1.0) * j4;
-            float h6 = h / 6.0;
-            un = u + h6 * (v + 2.0 * (v2 + v3) + v4);
-            vn = v + h6 * (a1 + 2.0 * (a2 + a3) + a4);
-            jn = ju + h6 * (jv + 2.0 * (w2 + w3) + w4);
-            float wn = jv + h6 * (b1 + 2.0 * (b2 + b3) + b4);
-            // le rayon repart à l'infini, est englouti par l'horizon, ou a fait assez de tours
-            if (un <= 0.0 || un >= 1.0 || tgt > MAX_SWEEP) break;
-            phi = tgt; u = un; v = vn; ju = jn; jv = wn;
+            sNext = cHi;
+            if (bord) gAnchorPhi = 1.0;
+            if (bout) {                           // fin de cette traversée : la suivante est un demi-tour plus loin
+#ifndef NO_JETS
+                vec4 jets = jetsHere();
+                float nc = mc + (firstCross() < gDel ? 1.0 : 0.0);          // son rang, à partir de 0
+                Cj += T * (nc < 0.5 ? jets.y : nc < 1.5 ? jets.z : jets.w);
+#endif
+                mc = gDel >= HALF_PI ? 2.0 : mc + 1.0;
+                pEnd += PI;
+                sNext = mc > 1.0 ? BIG : pEnd - 2.0 * gDel;
+                gAnchorPhi = 1.0;
+            }
+            if (T < 0.004) break;
         }
-        T += gWt * Tp;
+
+        float tgt = min(phi + gHmax, sNext);
+        // Runge-Kutta 4 sur (u, v) et sur le champ de Jacobi (ju, jv)
+        h = tgt - phi;
+        float K = gK, hh = 0.5 * h, us = u + gZ;
+        float a1 = us * (K * us - 1.0), b1 = (2.0 * K * us - 1.0) * ju;
+        float u2 = u + hh * v, v2 = v + hh * a1, j2 = ju + hh * jv, w2 = jv + hh * b1;
+        float a2 = u2 * (K * u2 - 1.0), b2 = (2.0 * K * u2 - 1.0) * j2;
+        float u3 = u + hh * v2, v3 = v + hh * a2, j3 = ju + hh * w2, w3 = jv + hh * b2;
+        float a3 = u3 * (K * u3 - 1.0), b3 = (2.0 * K * u3 - 1.0) * j3;
+        float u4 = u + h * v3, v4 = v + h * a3, j4 = ju + h * w3, w4 = jv + h * b3;
+        float a4 = u4 * (K * u4 - 1.0), b4 = (2.0 * K * u4 - 1.0) * j4;
+        float h6 = h / 6.0;
+        un = u + h6 * (v + 2.0 * (v2 + v3) + v4);
+        vn = v + h6 * (a1 + 2.0 * (a2 + a3) + a4);
+        jn = ju + h6 * (jv + 2.0 * (w2 + w3) + w4);
+        float wn = jv + h6 * (b1 + 2.0 * (b2 + b3) + b4);
+        // le rayon repart à l'infini, est englouti par l'horizon, ou a fait assez de tours
+        if (un <= 0.0 || un >= 1.0 || tgt > MAX_SWEEP) break;
+        phi = tgt; u = un; v = vn; ju = jn; jv = wn;
     }
 
 #ifndef NO_JETS
@@ -769,7 +798,8 @@ void main() {
     // Étoiles à la taille d'un point de l'écran ; plus petites qu'un pixel de la scène, elles sont élargies à celui-ci,
     // à énergie égale.
     float pxOut = gPix * min(uRes.x, uRes.y) / min(uOutRes.x, uOutRes.y);
-    if (escaped) C += T * skyColor(cos(phiEsc) * gEr + sin(phiEsc) * gEt, fpSky, pxOut);
+    float cp = cos(phiEsc), sp = sin(phiEsc);
+    if (escaped) C += T * skyColor(cp * gEr + sp * gEt, gSinA * (sp * gEr - cp * gEt), fpSky, pxOut);
     fragColor = vec4(encodeHDR(C), 1.0);
 #endif
 }

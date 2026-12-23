@@ -6,6 +6,7 @@
 // exécuté à la version à trois octaves) ; sans lui, elle prend 27 à 30 % de temps en moins, cette passe comprise.
 uniform sampler2D uScene, uLens;
 uniform vec2 uRes, uOutRes;                // tailles de la scène et de la sortie (px)
+#define SKY_HALO                           // sans les étoiles lointaines : trop faibles pour avoir un halo visible
 #include "sky.glsl"
 out vec4 fragColor;
 

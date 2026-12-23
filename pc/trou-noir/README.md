@@ -46,7 +46,8 @@ modèles de l'app : les deux versions restent identiques.
 ## Crédits
 
 - Photographie de la Voie lactée : [ESO/S. Brunier](https://www.eso.org/public/images/eso0932a/),
-  licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+  licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Image modifiée : étoiles retirées, nuages
+  renforcés (`tools/gen-sky.js` de l'app Android) ; les étoiles affichées sont calculées.
 - Courbe de couleurs ACES : ajustement de Stephen Hill, repris de
   [BakingLab](https://github.com/TheRealMJP/BakingLab) (MJP), licence MIT
   (texte complet dans le shader `composite.frag` de l'app Android, recopié dans `data.js`).

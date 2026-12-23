@@ -133,7 +133,8 @@ prévient et ne publie rien.
 ## Crédits
 
 - Photographie de la Voie lactée : [ESO/S. Brunier](https://www.eso.org/public/images/eso0932a/),
-  licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+  licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Image modifiée : étoiles retirées, nuages
+  renforcés (`tools/gen-sky.js`) ; les étoiles affichées sont calculées.
 - Courbe de couleurs ACES : ajustement de Stephen Hill, repris de
   [BakingLab](https://github.com/TheRealMJP/BakingLab) (MJP), licence MIT
   (texte complet dans `app/src/main/assets/shaders/composite.frag`).

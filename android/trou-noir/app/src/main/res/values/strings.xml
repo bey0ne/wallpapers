@@ -155,7 +155,7 @@
     <string name="about_title">À propos</string>
     <string name="about_version">Trou Noir %1$s. Le fond d\'écran ne tourne que lorsqu\'il est visible.</string>
     <string name="about_privacy">Tout est calculé sur votre téléphone. L\'app contacte seulement GitHub, pour savoir si une nouvelle version existe, et n\'envoie rien sur vous.</string>
-    <string name="about_sky">Photographie de la Voie lactée : ESO/S. Brunier, licence CC BY 4.0.</string>
+    <string name="about_sky">Voie lactée : photographie ESO/S. Brunier, licence CC BY 4.0, retouchée (étoiles retirées, puis redessinées).</string>
     <string name="about_aces">Courbe de rendu des couleurs ACES : Stephen Hill, licence MIT.</string>
     <string name="err_gl">Le trou noir ne peut pas s\'afficher sur cet appareil.\n\n%1$s</string>
 </resources>
